@@ -1,0 +1,40 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "version": 2,
+  "framework": null,
+  "rewrites": [
+    { "source": "/api/v1/:path*", "destination": "/api/index" }
+  ],
+  "functions": {
+    "api/index.js": {
+      "maxDuration": 30,
+      "memory": 1024
+    },
+    "api/cron/abandoned-cart.js": {
+      "maxDuration": 60,
+      "memory": 512
+    },
+    "api/cron/low-stock.js": {
+      "maxDuration": 60,
+      "memory": 512
+    },
+    "api/cron/coupon-expiry.js": {
+      "maxDuration": 60,
+      "memory": 512
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/cron/abandoned-cart",
+      "schedule": "*/30 * * * *"
+    },
+    {
+      "path": "/api/cron/low-stock",
+      "schedule": "30 3 * * *"
+    },
+    {
+      "path": "/api/cron/coupon-expiry",
+      "schedule": "30 20 * * *"
+    }
+  ]
+}

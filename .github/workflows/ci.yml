@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+env:
+  NODE_VERSION: '20'
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install backend dependencies
+        run: npm install
+        working-directory: ./backend
+
+      - name: Install frontend dependencies
+        run: npm install
+        working-directory: ./frontend
+
+      - name: Run backend lint (if available)
+        run: npx eslint . --max-warnings 0 || true
+        working-directory: ./backend
+
+      - name: Run frontend lint
+        run: npm run lint
+        working-directory: ./frontend
+
+  test:
+    name: Tests
+    needs: lint
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:6
+        ports:
+          - 27017:27017
+    env:
+      MONGO_URI: mongodb://localhost:27017/budswiser-test
+      NODE_ENV: test
+      DISABLE_CRON: 'true'
+      JWT_ACCESS_SECRET: test-access-secret-do-not-use-in-production
+      JWT_REFRESH_SECRET: test-refresh-secret-do-not-use-in-production
+      COOKIE_SECRET: test-cookie-secret-do-not-use-in-production
+      INTEGRATIONS_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      CORS_ORIGINS: http://localhost:5173
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install backend dependencies
+        run: npm install
+        working-directory: ./backend
+
+      - name: Run all backend test suites
+        run: |
+          npm run test:auth
+          npm run test:catalog
+          npm run test:product
+          npm run test:shopping
+          npm run test:order
+          npm run test:postorder
+          npm run test:content
+          npm run test:advanced
+          npm run test:integration
+        working-directory: ./backend
+
+      - name: Install frontend dependencies
+        run: npm install
+        working-directory: ./frontend
+
+      - name: Run frontend build (type/check)
+        run: npm run build
+        working-directory: ./frontend
+
+  security:
+    name: Security Audit
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install backend dependencies
+        run: npm install
+        working-directory: ./backend
+
+      - name: Install frontend dependencies
+        run: npm install
+        working-directory: ./frontend
+
+      - name: Run backend security audit
+        run: npm audit --audit-level=moderate || true
+        working-directory: ./backend
+
+      - name: Run frontend security audit
+        run: npm audit --audit-level=moderate || true
+        working-directory: ./frontend
