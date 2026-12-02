@@ -1,67 +1,54 @@
-import { useState } from 'react';
+import { Component } from 'react';
 import { Link } from 'react-router-dom';
-import { HiExclamationTriangle, HiArrowRight } from 'react-icons/hi';
+import { HiExclamation, HiArrowRight } from 'react-icons/hi';
 
 /**
- * ErrorBoundary — catches React errors in its child component tree,
- * logs them, and displays a fallback UI instead of crashing the app.
+ * ErrorBoundary — catches React render errors in its child tree and shows a
+ * fallback UI instead of a blank page.
+ *
+ * Error boundaries must be class components (React has no hook equivalent).
  *
  * Usage:
- *   <ErrorBoundary fallback={<ErrorFallback />}>
+ *   <ErrorBoundary>
  *     <MyComponent />
  *   </ErrorBoundary>
  *
- * Or with render prop:
- *   <ErrorBoundary>
- *     {(error, resetError) => <ErrorFallback error={error} onRetry={resetError} />}
- *   </ErrorBoundary>
+ *   <ErrorBoundary fallback={<p>Oops</p>}>…</ErrorBoundary>
+ *
+ * Pass `resetKey` (e.g. the current pathname) to clear the error when the
+ * user navigates elsewhere.
  */
-
-export default function ErrorBoundary({ children, fallback }) {
-  const [hasError, setHasError] = useState(false);
-  const [error, setError] = useState(null);
-
-  if (fallback) {
-    return (
-      <ErrorBoundaryImpl
-        hasError={hasError}
-        error={error}
-        setHasError={setHasError}
-        setError={setError}
-      >
-        {hasError ? fallback : children}
-      </ErrorBoundaryImpl>
-    );
+export default class ErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+    this.reset = this.reset.bind(this);
   }
 
-  return (
-    <ErrorBoundaryImpl
-      hasError={hasError}
-      error={error}
-      setHasError={setHasError}
-      setError={setError}
-    >
-      {hasError ? (
-        <ErrorFallback error={error} onRetry={() => setHasError(false)} />
-      ) : (
-        children
-      )}
-    </ErrorBoundaryImpl>
-  );
-}
-
-function ErrorBoundaryImpl({ hasError, error, setHasError, setError, children }) {
-  // eslint-disable-next-line react/no-static-property
-  static getDerivedStateFromError(err) {
-    return { hasError: true, error: err };
+  static getDerivedStateFromError(error) {
+    return { error };
   }
 
-  // eslint-disable-next-line react/no-static-property
-  static getDerivedStateFromError() {
-    return { hasError: true };
+  componentDidCatch(error, info) {
+    console.error('[ErrorBoundary]', error, info?.componentStack);
   }
 
-  return children;
+  componentDidUpdate(prevProps) {
+    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
+      this.reset();
+    }
+  }
+
+  reset() {
+    this.setState({ error: null });
+  }
+
+  render() {
+    if (this.state.error) {
+      return this.props.fallback ?? <ErrorFallback error={this.state.error} onRetry={this.reset} />;
+    }
+    return this.props.children;
+  }
 }
 
 /**
@@ -80,7 +67,7 @@ function ErrorFallback({ error, onRetry }) {
         <div
           className="inline-flex w-16 h-16 rounded-full items-center justify-center mb-6 bg-[#fdeced]"
         >
-          <HiExclamationTriangle className="w-8 h-8 text-[#e01b23]" />
+          <HiExclamation className="w-8 h-8 text-[#e01b23]" />
         </div>
         <h1
           className="text-[32px] lg:text-[42px] text-[#1e88ff] mb-3"
@@ -91,7 +78,7 @@ function ErrorFallback({ error, onRetry }) {
         <p className="text-[14px] text-[#5b6270] mb-6">
           We encountered an unexpected error. Please try again or go back to the store.
         </p>
-        {error && process.env.NODE_ENV === 'development' && (
+        {error && import.meta.env.DEV && (
           <div className="text-left mb-6 p-4 bg-[#f7f8fa] rounded-xl text-[11px] text-[#6b7280] overflow-auto max-h-48">
             <pre>{error.message}</pre>
             {error.stack && <pre>{error.stack.split('\n').slice(0, 5).join('\n')}</pre>}
@@ -99,8 +86,9 @@ function ErrorFallback({ error, onRetry }) {
         )}
         <div className="flex flex-col sm:flex-row gap-3 justify-center">
           <button
+            type="button"
             onClick={onRetry}
-            className="px-8 py-3.5 rounded-full text-white font-semibold text-[13px] shadow-sm hover:shadow-md transition"
+            className="inline-flex items-center justify-center px-8 py-3.5 rounded-full text-white font-semibold text-[13px] shadow-sm hover:shadow-md transition"
             style={{
               background: 'linear-gradient(135deg, #1e88ff 0%, #0b5fd1 100%)',
             }}
@@ -109,6 +97,7 @@ function ErrorFallback({ error, onRetry }) {
           </button>
           <Link
             to="/"
+            onClick={onRetry}
             className="px-8 py-3.5 rounded-full border border-[#e5e7eb] text-[#1e88ff] font-semibold text-[13px] hover:bg-[#f2f4f8] transition"
           >
             Back to home

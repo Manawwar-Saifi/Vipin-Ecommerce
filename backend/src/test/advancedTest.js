@@ -5,15 +5,22 @@
 
 import mongoose from 'mongoose';
 import env from '../config/env.js';
+import testMongoUri from './testDb.js';
 import app from '../../app.js';
 
 const BASE = 'http://localhost:5058/api/v1';
 let server, adminToken = '', customerToken = '', customerId = '';
 let productId = '', categoryId = '', vendorId = '';
 
+const csrfOf = (t) => {
+  try { return JSON.parse(Buffer.from(t.split('.')[1], 'base64url').toString()).csrf || ''; } catch { return ''; }
+};
+
 async function request(method, path, body = null, token = null) {
   const headers = { 'Content-Type': 'application/json' };
   if (token) headers['Authorization'] = `Bearer ${token}`;
+  // Mutations need the CSRF claim from the access token echoed back
+  if (token) headers['X-CSRF-Token'] = csrfOf(token);
   const opts = { method, headers };
   if (body) opts.body = JSON.stringify(body);
   const res = await fetch(`${BASE}${path}`, opts);
@@ -195,7 +202,7 @@ async function runTests() {
 
 async function main() {
   try {
-    await mongoose.connect(env.mongoUri);
+    await mongoose.connect(testMongoUri);
     server = app.listen(5058, async () => {
       console.log('Test server on port 5058');
       await runTests();

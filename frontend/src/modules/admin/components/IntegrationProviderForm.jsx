@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Box, Typography, TextField, Switch, FormControlLabel, Button, Chip,
   Alert as MuiAlert, CircularProgress,
@@ -19,14 +19,15 @@ export default function IntegrationProviderForm({ provider, onSave, onTest, savi
   const [enabled, setEnabled] = useState(true);
   const [testResult, setTestResult] = useState(null);
 
-  // Sync form state whenever the provider data changes
-  useEffect(() => {
-    if (provider) {
-      setForm(provider.creds || {});
-      setEnabled(provider.enabled ?? true);
-      setTestResult(null);
-    }
-  }, [provider]);
+  // Re-sync form state whenever the provider data changes (adjusted during
+  // render rather than in an effect)
+  const [syncedProvider, setSyncedProvider] = useState(null);
+  if (provider && provider !== syncedProvider) {
+    setSyncedProvider(provider);
+    setForm(provider.creds || {});
+    setEnabled(provider.enabled ?? true);
+    setTestResult(null);
+  }
 
   if (!provider) return null;
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Box, Typography, Paper, TextField, Button, Grid, Switch,
@@ -17,9 +17,8 @@ export default function AdminSettingsPage() {
     queryFn: () => adminApi.getSettingsApi().then((r) => r.data.data),
   });
 
-  useEffect(() => {
-    if (settings && !form) setForm(settings);
-  }, [settings, form]);
+  // Initialise the editable copy once settings arrive
+  if (settings && !form) setForm(settings);
 
   const updateMut = useMutation({
     mutationFn: adminApi.updateSettingsApi,
@@ -28,6 +27,7 @@ export default function AdminSettingsPage() {
   });
 
   const handleSave = () => {
+    // eslint-disable-next-line no-unused-vars
     const { _id, createdAt, updatedAt, ...data } = form;
     updateMut.mutate(data);
   };

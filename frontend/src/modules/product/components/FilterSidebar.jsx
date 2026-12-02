@@ -1,17 +1,21 @@
 import { HiX } from 'react-icons/hi';
 
+// Defined at module level: a component created inside render would remount
+// (and lose state) on every render.
+function SectionTitle({ children }) {
+  return (
+    <h3 className="text-[11px] font-bold text-[#6b7280] uppercase tracking-[0.15em] mb-3">
+      {children}
+    </h3>
+  );
+}
+
 export default function FilterSidebar({ categories = [], brands = [], filters, onChange, onClear }) {
   const updateFilter = (key, value) => {
     onChange({ ...filters, [key]: value, page: 1 });
   };
 
   const hasFilters = filters.category || filters.brand || filters.minPrice || filters.maxPrice;
-
-  const SectionTitle = ({ children }) => (
-    <h3 className="text-[11px] font-bold text-[#6b7280] uppercase tracking-[0.15em] mb-3">
-      {children}
-    </h3>
-  );
 
   return (
     <aside className="space-y-7 bg-[#ffffff] rounded-2xl border border-[#e5e7eb] p-5">

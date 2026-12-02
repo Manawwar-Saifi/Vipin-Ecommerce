@@ -30,6 +30,42 @@ const ensureOwnership = (order, userId) => {
   }
 };
 
+/** Constant-time comparison of two hex/ASCII strings. */
+const safeEqual = (a, b) => {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+};
+
+/** Verify Razorpay checkout signature: HMAC-SHA256(orderId|paymentId, keySecret). */
+const verifyRazorpaySignature = (keySecret, razorpayOrderId, razorpayPaymentId, signature) => {
+  const expected = crypto
+    .createHmac('sha256', keySecret)
+    .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+    .digest('hex');
+  return safeEqual(expected, signature);
+};
+
+/**
+ * Make sure the Razorpay order the client paid is the one WE created for this
+ * order (and for this purpose). Without this, a valid signature from a cheap
+ * order could be replayed against an expensive one.
+ */
+const assertRazorpayOrderBelongsTo = async (order, razorpayOrderId, type) => {
+  const payment = await paymentRepo.findByOrder(order._id);
+  const storedRzpOrderId = payment?.metadata?.rzpOrderId;
+  const storedType = payment?.metadata?.type === 'cod_advance' ? 'cod_advance' : 'full';
+  if (!storedRzpOrderId || storedRzpOrderId !== razorpayOrderId || storedType !== type) {
+    throw ApiError.badRequest('Payment does not match this order');
+  }
+  return payment;
+};
+
+const CANCELLED_PAYMENT_NOTE =
+  'Payment received after the order was cancelled — refund required';
+
 // ── Create Payment Intent ───────────────────────────────────────────
 export const createPaymentIntent = async (orderId, userId) => {
   const order = await Order.findById(orderId);
@@ -159,14 +195,10 @@ export const confirmPayment = async (body, userId) => {
     const rzpCreds = await getRazorpayCreds();
     if (!rzpCreds?.keySecret) throw ApiError.internal('Razorpay is not configured');
 
-    const expected = crypto
-      .createHmac('sha256', rzpCreds.keySecret)
-      .update(`${razorpayOrderId}|${razorpayPaymentId}`)
-      .digest('hex');
-
-    if (expected !== razorpaySignature) {
+    if (!verifyRazorpaySignature(rzpCreds.keySecret, razorpayOrderId, razorpayPaymentId, razorpaySignature)) {
       throw ApiError.badRequest('Razorpay signature verification failed');
     }
+    await assertRazorpayOrderBelongsTo(order, razorpayOrderId, 'full');
 
     providerTxnId = razorpayPaymentId;
     rawProviderPayload = { razorpayOrderId, razorpayPaymentId, razorpaySignature };
@@ -181,19 +213,29 @@ export const confirmPayment = async (body, userId) => {
     if (intent.status !== 'succeeded') {
       throw ApiError.badRequest(`Stripe payment not completed (status: ${intent.status})`);
     }
+    // The intent must have been created for THIS order, for its full amount
+    if (
+      intent.metadata?.orderId !== order._id.toString() ||
+      intent.amount_received < Math.round(Number(order.total) * 100)
+    ) {
+      throw ApiError.badRequest('Payment does not match this order');
+    }
     providerTxnId = intent.id;
     rawProviderPayload = { intentId: intent.id, status: intent.status };
   } else {
     throw ApiError.badRequest('Unsupported payment method');
   }
 
-  // Mark order paid + auto-confirm
+  // Mark order paid + auto-confirm (a cancelled order stays cancelled and is
+  // flagged so an admin can refund it)
   order.paymentStatus = PAYMENT_STATUS.PAID;
   order.paymentId = providerTxnId;
   order.paidAt = new Date();
   if (order.orderStatus === 'pending') {
     order.orderStatus = 'confirmed';
     order.statusHistory.push({ status: 'confirmed', note: 'Auto-confirmed after payment' });
+  } else if (order.orderStatus === 'cancelled') {
+    order.statusHistory.push({ status: 'cancelled', note: CANCELLED_PAYMENT_NOTE });
   }
   await order.save();
 
@@ -224,13 +266,16 @@ export const confirmPayment = async (body, userId) => {
 export const handleRazorpayWebhook = async (rawBody, signatureHeader) => {
   const rzpCreds = await getRazorpayCreds();
   if (!rzpCreds?.keySecret) return { ignored: true };
+  if (!Buffer.isBuffer(rawBody) || rawBody.length === 0 || !signatureHeader) {
+    throw ApiError.badRequest('Invalid Razorpay webhook payload');
+  }
 
   const expected = crypto
     .createHmac('sha256', rzpCreds.webhookSecret || rzpCreds.keySecret)
     .update(rawBody)
     .digest('hex');
 
-  if (expected !== signatureHeader) {
+  if (!safeEqual(expected, signatureHeader)) {
     throw ApiError.badRequest('Invalid Razorpay webhook signature');
   }
 
@@ -238,15 +283,30 @@ export const handleRazorpayWebhook = async (rawBody, signatureHeader) => {
 
   if (event.event === 'payment.captured' || event.event === 'order.paid') {
     const rzpOrderId = event.payload?.payment?.entity?.order_id || event.payload?.order?.entity?.id;
-    const payment = await paymentRepo.findByRzpOrderId(rzpOrderId);
+    const rzpPaymentId = event.payload?.payment?.entity?.id;
+    const payment = rzpOrderId ? await paymentRepo.findByRzpOrderId(rzpOrderId) : null;
     if (payment && payment.status !== PAYMENT_STATUS.PAID) {
       const order = await Order.findById(payment.order);
-      if (order && order.paymentStatus !== PAYMENT_STATUS.PAID) {
+      const isCodAdvance = payment.metadata?.type === 'cod_advance';
+
+      if (order && isCodAdvance) {
+        // COD advance only — the balance is still due on delivery, so the
+        // order must NOT be marked fully paid.
+        if (!order.codAdvance?.paid) {
+          order.codAdvance.paid = true;
+          order.codAdvance.paidAt = new Date();
+          if (rzpPaymentId) order.codAdvance.paymentId = rzpPaymentId;
+          await order.save();
+        }
+      } else if (order && order.paymentStatus !== PAYMENT_STATUS.PAID) {
         order.paymentStatus = PAYMENT_STATUS.PAID;
         order.paidAt = new Date();
+        if (rzpPaymentId) order.paymentId = rzpPaymentId;
         if (order.orderStatus === 'pending') {
           order.orderStatus = 'confirmed';
           order.statusHistory.push({ status: 'confirmed', note: 'Auto-confirmed via Razorpay webhook' });
+        } else if (order.orderStatus === 'cancelled') {
+          order.statusHistory.push({ status: 'cancelled', note: CANCELLED_PAYMENT_NOTE });
         }
         await order.save();
       }
@@ -276,13 +336,17 @@ export const handleStripeWebhook = async (rawBody, signatureHeader) => {
     const orderId = intent.metadata?.orderId;
     if (orderId) {
       const order = await Order.findById(orderId);
-      if (order && order.paymentStatus !== PAYMENT_STATUS.PAID) {
+      const paidEnough =
+        order && intent.amount_received >= Math.round(Number(order.total) * 100);
+      if (order && paidEnough && order.paymentStatus !== PAYMENT_STATUS.PAID) {
         order.paymentStatus = PAYMENT_STATUS.PAID;
         order.paymentId = intent.id;
         order.paidAt = new Date();
         if (order.orderStatus === 'pending') {
           order.orderStatus = 'confirmed';
           order.statusHistory.push({ status: 'confirmed', note: 'Auto-confirmed via Stripe webhook' });
+        } else if (order.orderStatus === 'cancelled') {
+          order.statusHistory.push({ status: 'cancelled', note: CANCELLED_PAYMENT_NOTE });
         }
         await order.save();
       }
@@ -390,26 +454,34 @@ export const confirmCODAdvance = async (body, userId) => {
     throw ApiError.forbidden('This order does not belong to you');
   }
 
+  if (order.paymentMethod !== 'cod' || !order.codAdvance || !(order.codAdvance.amount > 0)) {
+    throw ApiError.badRequest('This order has no COD advance to pay');
+  }
+
+  // Idempotent: already confirmed (e.g. by the webhook) → return current state
+  if (order.codAdvance.paid) {
+    const existing = await paymentRepo.findByOrder(order._id);
+    return { order, payment: existing };
+  }
+
   const rzpCreds = await getRazorpayCreds();
   if (!rzpCreds?.keySecret) throw ApiError.internal('Razorpay is not configured');
 
-  const expected = crypto
-    .createHmac('sha256', rzpCreds.keySecret)
-    .update(`${razorpayOrderId}|${razorpayPaymentId}`)
-    .digest('hex');
-
-  if (expected !== razorpaySignature) {
+  if (!verifyRazorpaySignature(rzpCreds.keySecret, razorpayOrderId, razorpayPaymentId, razorpaySignature)) {
     throw ApiError.badRequest('COD advance signature verification failed');
   }
+  const payment = await assertRazorpayOrderBelongsTo(order, razorpayOrderId, 'cod_advance');
 
   // Mark advance as paid on the order
   order.codAdvance.paid = true;
   order.codAdvance.paidAt = new Date();
   order.codAdvance.paymentId = razorpayPaymentId;
+  if (order.orderStatus === 'cancelled') {
+    order.statusHistory.push({ status: 'cancelled', note: CANCELLED_PAYMENT_NOTE });
+  }
   await order.save();
 
   // Update payment record
-  let payment = await paymentRepo.findByOrder(order._id);
   if (payment) {
     payment.status = PAYMENT_STATUS.PAID;
     payment.paymentId = razorpayPaymentId;

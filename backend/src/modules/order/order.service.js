@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import mongoose from 'mongoose';
 import ApiError from '../../utils/ApiError.js';
 import { ORDER_STATUS, PAYMENT_STATUS, PAYMENT_METHOD, COUPON_TYPE } from '../../constants/index.js';
@@ -23,9 +24,20 @@ import {
 function generateOrderNumber() {
   const date = new Date();
   const datePart = date.toISOString().slice(0, 10).replace(/-/g, '');
-  const randomPart = Math.random().toString(36).substring(2, 6).toUpperCase();
+  // 8 hex chars (~4 billion per day) — collisions are practically impossible
+  const randomPart = crypto.randomBytes(4).toString('hex').toUpperCase();
   return `ORD-${datePart}-${randomPart}`;
 }
+
+/** Fire-and-forget email helper: never throws, never leaves a rejected promise. */
+function notifyUser(userId, send, label) {
+  User.findById(userId)
+    .then((user) => (user ? send(user) : null))
+    .catch((err) => console.error(`[order] ${label} email failed:`, err.message));
+}
+
+/** order.user may be a populated document or a raw ObjectId */
+const ownerIdOf = (order) => (order.user?._id || order.user).toString();
 
 // ── Place Order ─────────────────────────────────────────────────────
 /**
@@ -135,8 +147,12 @@ export const placeOrder = async (userId, {
       shippingAddress.country,
       freeShippingCoupon
     );
-  } catch {
-    // If no shipping methods configured, default to 0
+  } catch (err) {
+    // Only fall back to free shipping when the store has NO shipping methods
+    // configured at all. An unknown / inactive method chosen by the client is
+    // a bad request — otherwise anyone could get free shipping.
+    const activeMethods = await shippingService.getActive();
+    if (activeMethods?.length > 0) throw err;
     shippingResult = { cost: 0, method: shippingMethod, estimatedDays: { min: 5, max: 10 } };
   }
 
@@ -147,25 +163,51 @@ export const placeOrder = async (userId, {
     shippingAddress.state
   );
 
-  // 6. Calculate total
-  const total = subtotal - discount + shippingResult.cost + taxResult.taxAmount;
+  // 6. Calculate total — inclusive tax is already part of the item prices,
+  //    so only exclusive tax is added on top.
+  const taxOnTop = taxResult.isInclusive ? 0 : taxResult.taxAmount;
+  const total = subtotal - discount + shippingResult.cost + taxOnTop;
 
-  // 7. Reserve stock for each item
-  for (const item of orderItems) {
-    await inventoryService.reserveStock(item.product, item.variant, item.quantity);
-  }
-
-  // 8. Create order
-  // Resolve COD advance settings (default: no advance)
+  // Resolve COD advance settings (default: no advance). The advance can never
+  // exceed the order total.
   let codAdvanceAmount = 0;
   if (paymentMethod === PAYMENT_METHOD.COD) {
     const settings = await Settings.findOne();
     if (settings?.codAdvanceEnabled) {
-      codAdvanceAmount = Number(settings.codAdvanceAmount || 0);
+      const configured = Math.max(0, Number(settings.codAdvanceAmount || 0));
+      codAdvanceAmount = Math.min(configured, Math.round(total * 100) / 100);
     }
   }
 
-  const order = await orderRepo.create({
+  // 7. Reserve stock for each item — if any item (or the order insert) fails,
+  //    give back what was already reserved so stock doesn't leak.
+  const reserved = [];
+  const releaseReserved = async () => {
+    for (const r of reserved) {
+      await inventoryService
+        .releaseStock(r.product, r.variant, r.quantity)
+        .catch((e) => console.error('[order] stock rollback failed:', e.message));
+    }
+  };
+
+  const orderId = new mongoose.Types.ObjectId();
+  let couponClaimed = false;
+  let order;
+  try {
+    // Claim the coupon use atomically first (enforces usage limits under concurrency)
+    if (couponId) {
+      await couponService.recordUsage(couponId, userId, orderId);
+      couponClaimed = true;
+    }
+
+    for (const item of orderItems) {
+      await inventoryService.reserveStock(item.product, item.variant, item.quantity);
+      reserved.push(item);
+    }
+
+    // 8. Create order
+    order = await orderRepo.create({
+    _id: orderId,
     orderNumber: generateOrderNumber(),
     user: userId,
     items: orderItems,
@@ -193,14 +235,18 @@ export const placeOrder = async (userId, {
       { status: ORDER_STATUS.PENDING, note: 'Order placed' },
     ],
   });
+  } catch (err) {
+    await releaseReserved();
+    if (couponClaimed) {
+      await couponService
+        .releaseUsage(couponData.code, userId, orderId)
+        .catch((e) => console.error('[order] coupon rollback failed:', e.message));
+    }
+    throw err;
+  }
 
   // 9. Clear cart
   await cartRepo.clearCart(userId);
-
-  // 10. Record coupon usage
-  if (couponId) {
-    await couponService.recordUsage(couponId, userId, order._id);
-  }
 
   // 11. Increment sold count for each product
   for (const item of orderItems) {
@@ -210,13 +256,7 @@ export const placeOrder = async (userId, {
   }
 
   // 12. Fire-and-forget order confirmation email
-  User.findById(userId).then((user) => {
-    if (user) {
-      sendOrderConfirmationEmail(order, user).catch((err) =>
-        console.error('[order] confirmation email failed:', err.message)
-      );
-    }
-  });
+  notifyUser(userId, (user) => sendOrderConfirmationEmail(order, user), 'confirmation');
 
   return order;
 };
@@ -268,6 +308,22 @@ export const updateStatus = async (orderId, { status, note, trackingNumber, trac
     );
   }
 
+  // Cancelling must release stock / coupon and flag refunds — always go
+  // through cancelOrder rather than just flipping the status.
+  if (status === ORDER_STATUS.CANCELLED) {
+    return cancelOrder(orderId, note || 'Cancelled by admin', 'admin', adminId);
+  }
+
+  // A COD order that requires an advance can't be confirmed until it's paid
+  if (
+    status === ORDER_STATUS.CONFIRMED &&
+    order.paymentMethod === PAYMENT_METHOD.COD &&
+    order.codAdvance?.amount > 0 &&
+    !order.codAdvance.paid
+  ) {
+    throw ApiError.badRequest('The COD advance for this order has not been paid yet');
+  }
+
   order.orderStatus = status;
   order.statusHistory.push({
     status,
@@ -288,18 +344,11 @@ export const updateStatus = async (orderId, { status, note, trackingNumber, trac
   await orderRepo.save(order);
 
   // Fire status-specific email (fire-and-forget, never blocks status change)
-  User.findById(order.user).then((user) => {
-    if (!user) return;
-    if (status === ORDER_STATUS.SHIPPED) {
-      sendOrderShippedEmail(order, user).catch((err) =>
-        console.error('[order] shipped email failed:', err.message)
-      );
-    } else if (status === ORDER_STATUS.DELIVERED) {
-      sendOrderDeliveredEmail(order, user).catch((err) =>
-        console.error('[order] delivered email failed:', err.message)
-      );
-    }
-  });
+  if (status === ORDER_STATUS.SHIPPED) {
+    notifyUser(ownerIdOf(order), (user) => sendOrderShippedEmail(order, user), 'shipped');
+  } else if (status === ORDER_STATUS.DELIVERED) {
+    notifyUser(ownerIdOf(order), (user) => sendOrderDeliveredEmail(order, user), 'delivered');
+  }
 
   return order;
 };
@@ -310,9 +359,35 @@ export const cancelOrder = async (orderId, reason, cancelledBy, userId) => {
   const order = await orderRepo.findById(orderId);
   if (!order) throw ApiError.notFound('Order not found');
 
-  // Can only cancel if pending or confirmed
-  if (![ORDER_STATUS.PENDING, ORDER_STATUS.CONFIRMED].includes(order.orderStatus)) {
-    throw ApiError.badRequest('Order can only be cancelled before processing');
+  const isCustomer = cancelledBy === 'customer';
+
+  // Customers may only cancel their own orders
+  if (isCustomer && ownerIdOf(order) !== userId.toString()) {
+    throw ApiError.forbidden('This order does not belong to you');
+  }
+
+  // Customers can cancel before processing; staff/system also while processing
+  // (i.e. any time before it ships)
+  const cancellable = isCustomer
+    ? [ORDER_STATUS.PENDING, ORDER_STATUS.CONFIRMED]
+    : [ORDER_STATUS.PENDING, ORDER_STATUS.CONFIRMED, ORDER_STATUS.PROCESSING];
+  if (!cancellable.includes(order.orderStatus)) {
+    throw ApiError.badRequest(
+      isCustomer
+        ? 'Order can only be cancelled before processing'
+        : 'Order can only be cancelled before it ships'
+    );
+  }
+
+  // A fully-paid online order needs a refund — there is no automated refund
+  // flow yet, so customers must go through support (an admin can cancel it
+  // and refund it manually from the gateway dashboard).
+  const paidOnline =
+    order.paymentMethod !== PAYMENT_METHOD.COD && order.paymentStatus === PAYMENT_STATUS.PAID;
+  if (paidOnline && isCustomer) {
+    throw ApiError.badRequest(
+      'This order is already paid. Please contact support to cancel it and receive a refund.'
+    );
   }
 
   order.orderStatus = ORDER_STATUS.CANCELLED;
@@ -324,6 +399,13 @@ export const cancelOrder = async (orderId, reason, cancelledBy, userId) => {
     note: `Cancelled by ${cancelledBy}: ${reason}`,
     updatedBy: userId,
   });
+  if (paidOnline) {
+    order.statusHistory.push({
+      status: ORDER_STATUS.CANCELLED,
+      note: 'Order was paid online — refund required (process it in the payment gateway)',
+      updatedBy: userId,
+    });
+  }
 
   // Release stock
   for (const item of order.items) {
@@ -360,14 +442,15 @@ export const cancelOrder = async (orderId, reason, cancelledBy, userId) => {
 
   await orderRepo.save(order);
 
+  // Release coupon usage so a cancelled order doesn't consume the customer's use
+  if (order.coupon?.code) {
+    couponService
+      .releaseUsage(order.coupon.code, ownerIdOf(order), order._id)
+      .catch((err) => console.error('[order] coupon release failed:', err.message));
+  }
+
   // Notify the customer
-  User.findById(order.user).then((user) => {
-    if (user) {
-      sendOrderCancelledEmail(order, user).catch((err) =>
-        console.error('[order] cancelled email failed:', err.message)
-      );
-    }
-  });
+  notifyUser(ownerIdOf(order), (user) => sendOrderCancelledEmail(order, user), 'cancelled');
 
   return order;
 };

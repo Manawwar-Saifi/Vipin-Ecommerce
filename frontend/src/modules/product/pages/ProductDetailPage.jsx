@@ -6,7 +6,6 @@ import {
 } from 'react-icons/hi';
 import { useProductBySlug, useRelated } from '../../../hooks/useProducts';
 import useQuickAddToCart from '../../../hooks/useQuickAddToCart';
-import useAuthStore from '../../../store/authStore';
 import { useRecentlyViewedStore } from '../../../store/recentlyViewedStore';
 import ProductCard from '../components/ProductCard';
 import ReviewSection from '../components/ReviewSection';
@@ -19,7 +18,6 @@ export default function ProductDetailPage() {
   const { data: product, isLoading } = useProductBySlug(slug);
   const { data: related = [] } = useRelated(product?._id);
   const addToCart = useQuickAddToCart();
-  const { isAuthenticated } = useAuthStore();
   const addRecentlyViewed = useRecentlyViewedStore((s) => s.add);
   const recentlyViewedItems = useRecentlyViewedStore((s) => s.items);
 
@@ -81,12 +79,9 @@ export default function ProductDetailPage() {
   const mainImage = images[selectedImage]?.url || 'https://placehold.co/600x600/f7f8fa/6b7280?text=BudsWiser';
 
   const handleAddToCart = () => {
-    if (!isAuthenticated) {
-      toast.error('Please login to add to cart');
-      return;
-    }
+    // Guests use the local guest cart (merged into the server cart on login/checkout)
     addToCart.mutate(
-      { productId: product._id, variant: selectedVariant || null, quantity },
+      { productId: product._id, product, variant: selectedVariant || null, quantity },
       {
         onError: (err) => toast.error(err?.response?.data?.message || 'Failed to add'),
       }

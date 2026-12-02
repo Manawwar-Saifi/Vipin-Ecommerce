@@ -35,8 +35,16 @@ async function startServer() {
     startCronJobs();
   }
 
-  process.on('SIGTERM', () => stopCronJobs());
-  process.on('SIGINT', () => stopCronJobs());
+  // Graceful shutdown: stop cron, stop accepting requests, then exit.
+  // (Registering these handlers replaces Node's default exit, so we must exit.)
+  const shutdown = (signal) => {
+    console.log(`\n${signal} received — shutting down`);
+    stopCronJobs();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref(); // don't hang on keep-alive sockets
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 
   process.on('unhandledRejection', (err) => {
     console.error('✗ UNHANDLED REJECTION:', err.message);

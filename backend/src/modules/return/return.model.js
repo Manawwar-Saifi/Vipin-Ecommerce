@@ -8,6 +8,7 @@ const returnSchema = new mongoose.Schema(
     items: [
       {
         product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product' },
+        variant: { type: mongoose.Schema.Types.ObjectId, default: null },
         quantity: { type: Number, required: true, min: 1 },
         reason: { type: String, default: '' },
       },

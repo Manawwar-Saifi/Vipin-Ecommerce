@@ -7,7 +7,7 @@ on:
     branches: [main, master]
 
 env:
-  NODE_VERSION: '20'
+  NODE_VERSION: '22'
 
 jobs:
   lint:
@@ -22,6 +22,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
+          cache-dependency-path: '**/package-lock.json'
 
       - name: Install backend dependencies
         run: npm install
@@ -66,9 +67,20 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
+          cache-dependency-path: '**/package-lock.json'
 
       - name: Install backend dependencies
         run: npm install
+        working-directory: ./backend
+
+      - name: Run backend unit tests
+        run: npm run test:vitest
+        working-directory: ./backend
+
+      - name: Seed admin the suites log in as
+        run: npm run seed:admin
+        env:
+          SEED_ADMIN_PASSWORD: Admin@123456
         working-directory: ./backend
 
       - name: Run all backend test suites
@@ -82,6 +94,9 @@ jobs:
           npm run test:content
           npm run test:advanced
           npm run test:integration
+          node src/test/reportsTest.js
+          node src/test/searchSuggestionsTest.js
+          node src/test/codAdvanceTest.js
         working-directory: ./backend
 
       - name: Install frontend dependencies
@@ -105,6 +120,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
+          cache-dependency-path: '**/package-lock.json'
 
       - name: Install backend dependencies
         run: npm install

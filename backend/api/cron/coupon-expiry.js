@@ -5,7 +5,8 @@ import { jobs } from '../../src/utils/cron.js';
 export default async function handler(req, res) {
   const expected = process.env.CRON_SECRET;
   const got = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-  if (expected && got !== expected) {
+  // Fail closed: without CRON_SECRET configured, nobody may trigger the job
+  if (!expected || got !== expected) {
     return res.status(401).json({ ok: false, message: 'Unauthorized' });
   }
 

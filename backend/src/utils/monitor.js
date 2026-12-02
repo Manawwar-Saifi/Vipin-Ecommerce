@@ -22,8 +22,8 @@ let sentry = null;
 // Lazy-load Sentry only if DSN is configured
 if (process.env.SENTRY_DSN) {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const Sentry = require('@sentry/node');
+    // ES module: dynamic import (require() is not available here)
+    const Sentry = await import('@sentry/node');
     Sentry.init({
       dsn: process.env.SENTRY_DSN,
       environment: process.env.NODE_ENV || 'development',

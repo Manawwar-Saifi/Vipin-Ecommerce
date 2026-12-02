@@ -393,6 +393,11 @@ async function run() {
   console.log(`✓ Connected to ${env.mongoUri.replace(/\/\/[^@]*@/, '//***@')}`);
 
   if (FORCE) {
+    if (env.isProd && !process.argv.includes('--yes-wipe-production')) {
+      console.error('✖ Refusing to wipe catalog collections in production.');
+      console.error('  Add --yes-wipe-production if you really mean it.');
+      process.exit(1);
+    }
     console.log('--force: wiping catalog collections…');
     await Promise.all([
       Product.deleteMany({}),

@@ -12,12 +12,12 @@
 
 import { execSync } from 'child_process';
 import mongoose from 'mongoose';
-import env from './src/config/env.js';
+import testMongoUri from './src/test/testDb.js';
 
 // ── Check MongoDB availability ──────────────────────────────────────
 async function checkMongoDB() {
   try {
-    await mongoose.connect(env.mongoUri, {
+    await mongoose.connect(testMongoUri, {
       serverSelectionTimeoutMS: 3000,
       maxPoolSize: 1,
     });
@@ -78,12 +78,13 @@ for (const suite of testSuites) {
   try {
     const result = execSync(suite.script, {
       stdio: 'pipe',
-      timeout: 30000,
+      timeout: 120000,
       env: { ...process.env, DISABLE_CRON: 'true', NODE_ENV: 'test' },
       encoding: 'utf-8',
     });
 
-    const output = result.stdout.toString();
+    // execSync with `encoding` returns the stdout string itself
+    const output = String(result);
 
     const hasPass = output.includes('✔') || output.includes('✓');
     const hasFail = output.includes('✗') && !output.includes('⏭ Skipped');

@@ -1,5 +1,8 @@
+import mongoose from 'mongoose';
 import ApiError from '../../utils/ApiError.js';
 import { COUPON_TYPE } from '../../constants/index.js';
+import Coupon from './coupon.model.js';
+import Product from '../product/product.model.js';
 import * as couponRepo from './coupon.repository.js';
 
 /**
@@ -91,24 +94,40 @@ export const validateAndCalculate = async (code, cartTotal, cartItemCount, userI
     );
   }
 
-  // Check product/category targeting (if specified)
-  if (coupon.applicableTo?.products?.length > 0) {
-    const targetIds = coupon.applicableTo.products.map((p) => p.toString());
-    const hasTargetProduct = cartItems.some((item) =>
-      targetIds.includes(item.product?.toString())
-    );
-    if (!hasTargetProduct) {
+  // Check product/category targeting (if specified).
+  // Cart items usually have `product` populated, so normalise to an id string.
+  const productIdOf = (item) => (item.product?._id ?? item.product)?.toString();
+  const targetProductIds = (coupon.applicableTo?.products || []).map((p) => p.toString());
+  const targetCategoryIds = (coupon.applicableTo?.categories || []).map((c) => c.toString());
+  const isTargeted = targetProductIds.length > 0 || targetCategoryIds.length > 0;
+
+  // Discountable amount: the whole cart, or only the eligible items if targeted
+  let eligibleTotal = cartTotal;
+
+  if (isTargeted) {
+    // Look up categories from the DB (cart items don't carry them)
+    const ids = [...new Set(cartItems.map(productIdOf).filter(Boolean))];
+    const products = await Product.find({ _id: { $in: ids } }).select('category').lean();
+    const categoryByProduct = new Map(products.map((p) => [p._id.toString(), p.category?.toString()]));
+
+    const eligibleItems = cartItems.filter((item) => {
+      const pid = productIdOf(item);
+      return (
+        targetProductIds.includes(pid) ||
+        (targetCategoryIds.length > 0 && targetCategoryIds.includes(categoryByProduct.get(pid)))
+      );
+    });
+
+    if (eligibleItems.length === 0) {
       throw ApiError.badRequest('Coupon is not applicable to items in your cart');
     }
-  }
 
-  if (coupon.applicableTo?.categories?.length > 0) {
-    const targetCatIds = coupon.applicableTo.categories.map((c) => c.toString());
-    const hasTargetCategory = cartItems.some((item) =>
-      targetCatIds.includes(item.category?.toString())
-    );
-    if (!hasTargetCategory) {
-      throw ApiError.badRequest('Coupon is not applicable to categories in your cart');
+    const hasPrices = eligibleItems.every((i) => typeof i.price === 'number');
+    if (hasPrices) {
+      eligibleTotal = Math.min(
+        cartTotal,
+        eligibleItems.reduce((sum, i) => sum + i.price * (i.quantity || 1), 0)
+      );
     }
   }
 
@@ -117,14 +136,14 @@ export const validateAndCalculate = async (code, cartTotal, cartItemCount, userI
 
   switch (coupon.type) {
     case COUPON_TYPE.PERCENTAGE:
-      discountAmount = (cartTotal * coupon.value) / 100;
+      discountAmount = (eligibleTotal * coupon.value) / 100;
       if (coupon.maxDiscountAmount) {
         discountAmount = Math.min(discountAmount, coupon.maxDiscountAmount);
       }
       break;
 
     case COUPON_TYPE.FIXED:
-      discountAmount = Math.min(coupon.value, cartTotal);
+      discountAmount = Math.min(coupon.value, eligibleTotal);
       break;
 
     case COUPON_TYPE.FREE_SHIPPING:
@@ -133,7 +152,7 @@ export const validateAndCalculate = async (code, cartTotal, cartItemCount, userI
 
     case COUPON_TYPE.BUY_X_GET_Y:
       // Simple implementation: discount = value of cheapest item
-      discountAmount = Math.min(coupon.value, cartTotal);
+      discountAmount = Math.min(coupon.value, eligibleTotal);
       break;
 
     default:
@@ -146,13 +165,59 @@ export const validateAndCalculate = async (code, cartTotal, cartItemCount, userI
 };
 
 /**
- * Record coupon usage after order is placed.
+ * Atomically claim one use of a coupon for an order.
+ *
+ * The limits are re-checked inside the update itself, so two simultaneous
+ * checkouts can't both take the last use. Throws if the coupon can no longer
+ * be used.
  */
 export const recordUsage = async (couponId, userId, orderId) => {
-  const coupon = await couponRepo.findById(couponId);
-  if (!coupon) return;
+  const userObjectId = new mongoose.Types.ObjectId(String(userId));
+  const result = await Coupon.updateOne(
+    {
+      _id: couponId,
+      $expr: {
+        $and: [
+          {
+            $or: [
+              { $eq: [{ $ifNull: ['$usageLimit', null] }, null] },
+              { $lt: ['$usedCount', '$usageLimit'] },
+            ],
+          },
+          {
+            $lt: [
+              {
+                $size: {
+                  $filter: {
+                    input: { $ifNull: ['$usedBy', []] },
+                    cond: { $eq: ['$$this.user', userObjectId] },
+                  },
+                },
+              },
+              { $ifNull: ['$usageLimitPerUser', 1] },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      $inc: { usedCount: 1 },
+      $push: { usedBy: { user: userObjectId, orderId, usedAt: new Date() } },
+    }
+  );
 
-  coupon.usedCount += 1;
-  coupon.usedBy.push({ user: userId, orderId, usedAt: new Date() });
-  await couponRepo.save(coupon);
+  if (result.modifiedCount === 0) {
+    throw ApiError.badRequest('Coupon usage limit reached');
+  }
+};
+
+/**
+ * Give back a coupon use (order cancelled / order creation failed).
+ * Only decrements if this order actually holds a use.
+ */
+export const releaseUsage = async (code, userId, orderId) => {
+  await Coupon.updateOne(
+    { code: String(code).toUpperCase(), 'usedBy.orderId': orderId },
+    { $inc: { usedCount: -1 }, $pull: { usedBy: { orderId } } }
+  );
 };

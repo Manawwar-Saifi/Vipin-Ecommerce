@@ -9,6 +9,7 @@ import {
 import { DatePicker, LocalizationProvider } from '@mui/x-date-pickers';
 import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs';
 import { saveAs } from 'file-saver';
+import dayjs from 'dayjs';
 import toast from 'react-hot-toast';
 import * as adminApi from '../../../api/adminApi';
 
@@ -31,20 +32,19 @@ export default function AdminReportsPage() {
   const [format, setFormat] = useState('csv');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
-  const [filters, setFilters] = useState({});
 
   const generateMut = useMutation({
     mutationFn: adminApi.generateReportApi,
+    // The API returns the saved report's metadata; the file itself is fetched
+    // from /reports/:id/download.
     onSuccess: (res) => {
-      const { data } = res;
-      if (data.filename && data.content) {
-        const blob = new Blob([data.content], { type: data.mimeType || 'text/csv' });
-        saveAs(blob, data.filename);
-        toast.success(`Report generated: ${data.rowCount} rows exported`);
-        qc.invalidateQueries({ queryKey: ['admin', 'reports'] });
+      const report = res.data?.data;
+      qc.invalidateQueries({ queryKey: ['admin', 'reports'] });
+      if (report?.id) {
+        toast.success(`Report generated: ${report.rowCount} rows`);
+        handleDownload(report.id, report.fileUrl || `${report.type}_report.${report.format}`, report.format);
       } else {
-        toast.success('Report generated successfully');
-        qc.invalidateQueries({ queryKey: ['admin', 'reports'] });
+        toast.success('Report generated');
       }
     },
     onError: (err) => toast.error(err.response?.data?.message || 'Failed to generate report'),
@@ -52,7 +52,8 @@ export default function AdminReportsPage() {
 
   const { data: reports = [], isLoading } = useQuery({
     queryKey: ['admin', 'reports'],
-    queryFn: () => adminApi.getReportsApi({ limit: 20 }).then((r) => r.data?.data || r.data),
+    // Response shape: { data: [...reports], pagination }
+    queryFn: () => adminApi.getReportsApi({ limit: 20 }).then((r) => r.data?.data?.data ?? []),
   });
 
   const handleGenerate = () => {
@@ -62,19 +63,19 @@ export default function AdminReportsPage() {
       filters: {
         ...(startDate && { startDate }),
         ...(endDate && { endDate }),
-        ...filters,
       },
     };
     generateMut.mutate(payload);
   };
 
-  const handleDownload = (id, filename, mimeType) => {
+  function handleDownload(id, filename, format) {
+    const mimeType = format === 'json' ? 'application/json' : 'text/csv';
     adminApi.downloadReportApi(id).then((res) => {
-      const blob = new Blob([res.data], { type: mimeType || 'text/csv' });
+      const blob = new Blob([res.data], { type: mimeType });
       saveAs(blob, filename);
       toast.success(`Downloaded ${filename}`);
     }).catch(() => toast.error('Download failed'));
-  };
+  }
 
   if (isLoading) {
     return (
@@ -121,10 +122,10 @@ export default function AdminReportsPage() {
             </Select>
           </FormControl>
 
-          <LocalizationProvider adapter={AdapterDayjs}>
+          <LocalizationProvider dateAdapter={AdapterDayjs}>
             <DatePicker
               label="From Date"
-              value={startDate || null}
+              value={startDate ? dayjs(startDate) : null}
               onChange={(newValue) => setStartDate(newValue ? newValue.format('YYYY-MM-DD') : '')}
               sx={{ minWidth: 180 }}
               slotProps={{
@@ -133,10 +134,10 @@ export default function AdminReportsPage() {
             />
           </LocalizationProvider>
 
-          <LocalizationProvider adapter={AdapterDayjs}>
+          <LocalizationProvider dateAdapter={AdapterDayjs}>
             <DatePicker
               label="To Date"
-              value={endDate || null}
+              value={endDate ? dayjs(endDate) : null}
               onChange={(newValue) => setEndDate(newValue ? newValue.format('YYYY-MM-DD') : '')}
               sx={{ minWidth: 180 }}
               slotProps={{

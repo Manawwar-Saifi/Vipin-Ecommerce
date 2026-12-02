@@ -3,6 +3,7 @@ import { getClient, getCreds } from '../integrations/resolver.js';
 import welcomeTemplate from './emailTemplates/welcome.js';
 import passwordResetTemplate from './emailTemplates/passwordReset.js';
 import passwordChangedTemplate from './emailTemplates/passwordChanged.js';
+import verifyEmailTemplate from './emailTemplates/verifyEmail.js';
 import orderConfirmationTemplate from './emailTemplates/orderConfirmation.js';
 import orderShippedTemplate from './emailTemplates/orderShipped.js';
 import orderDeliveredTemplate from './emailTemplates/orderDelivered.js';
@@ -75,6 +76,16 @@ export async function sendPasswordResetEmail(user, token) {
   const { subject, html, text } = passwordResetTemplate({
     firstName: user.firstName,
     resetUrl,
+    appUrl: APP_URL,
+  });
+  return sendEmail({ to: user.email, subject, html, text });
+}
+
+export async function sendVerificationEmail(user, token) {
+  const verifyUrl = `${APP_URL}/verify-email/${token}`;
+  const { subject, html, text } = verifyEmailTemplate({
+    firstName: user.firstName,
+    verifyUrl,
     appUrl: APP_URL,
   });
   return sendEmail({ to: user.email, subject, html, text });

@@ -6,6 +6,7 @@
 
 import mongoose from 'mongoose';
 import env from '../config/env.js';
+import testMongoUri from './testDb.js';
 import app from '../../app.js';
 
 const BASE = 'http://127.0.0.1:5070/api/v1';
@@ -16,9 +17,14 @@ let cartItemId = '', orderId = '', orderNumber = '';
 let couponId = '', bannerId = '', pageId = '', collectionId = '';
 let reviewId = '', returnId = '';
 
+const csrfOf = (t) => {
+  try { return JSON.parse(Buffer.from(t.split('.')[1], 'base64url').toString()).csrf || ''; } catch { return ''; }
+};
+
 async function req(method, path, body = null, token = null) {
   const headers = { 'Content-Type': 'application/json' };
   if (token) headers['Authorization'] = `Bearer ${token}`;
+  if (token) headers['X-CSRF-Token'] = csrfOf(token); // CSRF claim echoed back
   const opts = { method, headers };
   if (body) opts.body = JSON.stringify(body);
   const res = await fetch(`${BASE}${path}`, opts);
@@ -335,7 +341,7 @@ async function run() {
 
   const staff = await req('POST', '/users/staff', {
     firstName: 'Editor', lastName: 'User', email: 'editor@test.com',
-    password: 'Test@1234', role: 'editor',
+    password: 'Editor@Pass1234', role: 'editor',
     permissions: ['product:view', 'product:create', 'product:edit'],
   }, adminToken);
   assert(staff.status === 201 && staff.data.data?.role === 'editor', 'Create staff');
@@ -391,7 +397,7 @@ async function run() {
 }
 
 async function main() {
-  await mongoose.connect(env.mongoUri);
+  await mongoose.connect(testMongoUri);
   server = app.listen(5070, '127.0.0.1', async () => {
     console.log('Integration test server on 127.0.0.1:5070');
     try {

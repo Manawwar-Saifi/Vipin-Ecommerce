@@ -9,18 +9,22 @@ import dayjs from 'dayjs';
 import toast from 'react-hot-toast';
 import * as adminApi from '../../../api/adminApi';
 
+// Must match the backend RETURN_STATUS values and allowed transitions
 const STATUS_COLORS = {
-  pending: 'warning', approved: 'info', processing: 'primary',
-  completed: 'success', rejected: 'error',
+  requested: 'warning', approved: 'info', shipped_back: 'primary',
+  received: 'secondary', completed: 'success', rejected: 'error',
 };
 
 const NEXT_STATUSES = {
-  pending: ['approved', 'rejected'],
-  approved: ['processing', 'rejected'],
-  processing: ['completed', 'rejected'],
+  requested: ['approved', 'rejected'],
+  approved: ['shipped_back'],
+  shipped_back: ['received'],
+  received: ['completed'],
   completed: [],
   rejected: [],
 };
+
+const ALL_STATUSES = Object.keys(STATUS_COLORS);
 
 export default function AdminReturnsPage() {
   const qc = useQueryClient();
@@ -28,6 +32,7 @@ export default function AdminReturnsPage() {
   const [statusFilter, setStatusFilter] = useState('');
   const [updateDialog, setUpdateDialog] = useState(null);
   const [newStatus, setNewStatus] = useState('');
+  const [refundAmount, setRefundAmount] = useState('');
   const [adminNote, setAdminNote] = useState('');
 
   const { data, isLoading } = useQuery({
@@ -111,7 +116,7 @@ export default function AdminReturnsPage() {
           <InputLabel>Status</InputLabel>
           <Select value={statusFilter} label="Status" onChange={(e) => setStatusFilter(e.target.value)}>
             <MenuItem value="">All</MenuItem>
-            {['pending', 'approved', 'processing', 'completed', 'rejected'].map((s) => (
+            {ALL_STATUSES.map((s) => (
               <MenuItem key={s} value={s} sx={{ textTransform: 'capitalize' }}>{s}</MenuItem>
             ))}
           </Select>
@@ -137,11 +142,20 @@ export default function AdminReturnsPage() {
           </FormControl>
           <TextField fullWidth label="Admin Note (optional)" multiline rows={2}
             value={adminNote} onChange={(e) => setAdminNote(e.target.value)} />
+          {newStatus === 'completed' && (
+            <TextField fullWidth type="number" label="Refund amount (₹)" sx={{ mt: 2 }}
+              helperText="Recorded on the order. Issue the actual refund from the Razorpay dashboard."
+              value={refundAmount} onChange={(e) => setRefundAmount(e.target.value)} />
+          )}
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setUpdateDialog(null)}>Cancel</Button>
           <Button variant="contained" disabled={!newStatus || updateMut.isPending}
-            onClick={() => updateMut.mutate({ id: updateDialog._id, data: { status: newStatus, adminNote } })}>
+            onClick={() => updateMut.mutate({ id: updateDialog._id, data: {
+              status: newStatus,
+              note: adminNote,
+              ...(newStatus === 'completed' && refundAmount !== '' && { refundAmount: Number(refundAmount) }),
+            } })}>
             Update
           </Button>
         </DialogActions>

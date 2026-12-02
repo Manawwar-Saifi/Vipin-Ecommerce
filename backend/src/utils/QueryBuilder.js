@@ -23,23 +23,41 @@ import { PAGINATION } from '../constants/index.js';
  *   GET /api/orders?status=delivered&sort=-createdAt
  */
 
+/** Escape a user string so it is matched literally inside a RegExp. */
+export const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Query params never treated as field filters. */
+const RESERVED_PARAMS = new Set(['page', 'sort', 'limit', 'fields', 'search', 'minPrice', 'maxPrice']);
+
+/** Fields that must never be filtered/selected via the URL (secrets, hashes, tokens). */
+const SENSITIVE_FIELD = /password|token|secret|otp/i;
+
+const RANGE_OPS = new Set(['gte', 'gt', 'lte', 'lt']);
+
+/** Take the first value if a param was repeated (?a=1&a=2 → ['1','2']). */
+const firstString = (v) => (Array.isArray(v) ? v[0] : v);
+
 class QueryBuilder {
   constructor(query, queryParams = {}) {
     this.query = query;             // Mongoose query (e.g. Product.find())
-    this.queryParams = queryParams; // req.query
+    this.queryParams = queryParams || {}; // req.query
     this._pagination = {};          // filled by paginate()
+    // Conditions the route set itself (e.g. status: 'active' on the public
+    // product list). URL params must never be able to override these.
+    this._lockedKeys = new Set(Object.keys(query.getFilter?.() || {}));
   }
 
   // ── Text search across multiple fields ────────────────────────────
   /**
-   * Searches by regex across specified fields.
+   * Searches (case-insensitive, literal substring) across specified fields.
    * URL: ?search=iphone
    */
   search(fields = []) {
-    const { search } = this.queryParams;
+    const raw = firstString(this.queryParams.search);
 
-    if (search && fields.length > 0) {
-      const searchRegex = new RegExp(search, 'i');
+    if (raw && fields.length > 0) {
+      // Escape so characters like "(" can't crash the query or cause ReDoS
+      const searchRegex = new RegExp(escapeRegex(String(raw).slice(0, 100)), 'i');
       const orConditions = fields.map((field) => ({ [field]: searchRegex }));
       this.query = this.query.find({ $or: orConditions });
     }
@@ -49,24 +67,52 @@ class QueryBuilder {
 
   // ── Auto-filter by any field ──────────────────────────────────────
   /**
-   * Filters by any query param that matches a model field.
-   * Excludes reserved params (page, sort, limit, fields, search, minPrice, maxPrice).
+   * Filters by query params that match model fields.
+   * Excludes reserved params (page, sort, limit, fields, search, minPrice, maxPrice),
+   * fields the route already constrains, operator keys and sensitive fields.
    *
-   * Supports MongoDB operators:
+   * Supports range operators:
    *   ?price[gte]=100&price[lte]=500  →  { price: { $gte: 100, $lte: 500 } }
    *   ?status=active                  →  { status: 'active' }
+   *   ?status=a&status=b              →  { status: { $in: ['a', 'b'] } }
    */
   filter() {
-    const excluded = ['page', 'sort', 'limit', 'fields', 'search', 'minPrice', 'maxPrice'];
-    const filterObj = { ...this.queryParams };
+    const filterObj = {};
 
-    excluded.forEach((key) => delete filterObj[key]);
+    for (const [key, value] of Object.entries(this.queryParams)) {
+      if (RESERVED_PARAMS.has(key)) continue;
 
-    // Convert gte, gt, lte, lt to MongoDB $gte, $gt, $lte, $lt
-    let filterStr = JSON.stringify(filterObj);
-    filterStr = filterStr.replace(/\b(gte|gt|lte|lt)\b/g, (match) => `$${match}`);
+      // "price[gte]" (Express 5 "simple" parser keeps brackets in the key)
+      const rangeMatch = key.match(/^([\w.]+)\[(\w+)\]$/);
+      const field = rangeMatch ? rangeMatch[1] : key;
 
-    this.query = this.query.find(JSON.parse(filterStr));
+      if (!/^[\w.]+$/.test(field)) continue;        // no "$where", "$ne", etc.
+      if (SENSITIVE_FIELD.test(field)) continue;    // no filtering on secrets
+      if (this._lockedKeys.has(field)) continue;    // can't override the route's filter
+
+      if (rangeMatch) {
+        const op = rangeMatch[2];
+        const num = Number(firstString(value));
+        if (!RANGE_OPS.has(op) || Number.isNaN(num)) continue;
+        filterObj[field] = { ...(filterObj[field] || {}), [`$${op}`]: num };
+      } else if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+        // Nested object from an extended parser: only allow range operators
+        const ranges = {};
+        for (const [op, v] of Object.entries(value)) {
+          const num = Number(v);
+          if (RANGE_OPS.has(op) && !Number.isNaN(num)) ranges[`$${op}`] = num;
+        }
+        if (Object.keys(ranges).length > 0) filterObj[field] = ranges;
+      } else if (Array.isArray(value)) {
+        filterObj[field] = { $in: value.map(String) };
+      } else {
+        filterObj[field] = String(value);
+      }
+    }
+
+    if (Object.keys(filterObj).length > 0) {
+      this.query = this.query.find(filterObj);
+    }
 
     return this;
   }
@@ -77,11 +123,12 @@ class QueryBuilder {
    * Works on the `salePrice` field (or override the field name).
    */
   priceRange(field = 'salePrice') {
-    const { minPrice, maxPrice } = this.queryParams;
+    const minPrice = Number(firstString(this.queryParams.minPrice));
+    const maxPrice = Number(firstString(this.queryParams.maxPrice));
     const priceFilter = {};
 
-    if (minPrice) priceFilter.$gte = Number(minPrice);
-    if (maxPrice) priceFilter.$lte = Number(maxPrice);
+    if (this.queryParams.minPrice && !Number.isNaN(minPrice)) priceFilter.$gte = minPrice;
+    if (this.queryParams.maxPrice && !Number.isNaN(maxPrice)) priceFilter.$lte = maxPrice;
 
     if (Object.keys(priceFilter).length > 0) {
       this.query = this.query.find({ [field]: priceFilter });
@@ -96,8 +143,15 @@ class QueryBuilder {
    * Default: newest first (-createdAt)
    */
   sort() {
-    if (this.queryParams.sort) {
-      const sortBy = this.queryParams.sort.split(',').join(' ');
+    const sortParam = firstString(this.queryParams.sort);
+    const sortBy = sortParam
+      ? String(sortParam)
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => /^-?[\w.]+$/.test(s) && !SENSITIVE_FIELD.test(s))
+          .join(' ')
+      : '';
+    if (sortBy) {
       this.query = this.query.sort(sortBy);
     } else {
       this.query = this.query.sort('-createdAt');
@@ -112,8 +166,16 @@ class QueryBuilder {
    * Default: all fields except __v
    */
   limitFields() {
-    if (this.queryParams.fields) {
-      const fields = this.queryParams.fields.split(',').join(' ');
+    const fieldsParam = firstString(this.queryParams.fields);
+    // Only plain inclusion of normal fields — no "+password" to unhide secrets
+    const fields = fieldsParam
+      ? String(fieldsParam)
+          .split(',')
+          .map((f) => f.trim())
+          .filter((f) => /^[\w.]+$/.test(f) && !SENSITIVE_FIELD.test(f))
+          .join(' ')
+      : '';
+    if (fields) {
       this.query = this.query.select(fields);
     } else {
       this.query = this.query.select('-__v');

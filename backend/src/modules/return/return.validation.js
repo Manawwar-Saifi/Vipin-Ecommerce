@@ -7,6 +7,7 @@ export const requestReturnSchema = z.object({
     reason: z.string({ required_error: 'Reason is required' }).min(5).max(1000),
     items: z.array(z.object({
       product: z.string(),
+      variant: z.string().nullable().optional(),
       quantity: z.number().int().min(1),
       reason: z.string().optional().default(''),
     })).min(1, 'At least one item is required'),

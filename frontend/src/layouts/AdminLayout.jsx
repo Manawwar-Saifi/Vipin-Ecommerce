@@ -1,5 +1,8 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef, Suspense } from 'react';
+import toast from 'react-hot-toast';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
+import ErrorBoundary from '../components/ErrorBoundary';
+import PageLoader from '../components/PageLoader';
 import { ThemeProvider } from '@mui/material/styles';
 import CssBaseline from '@mui/material/CssBaseline';
 import {
@@ -101,6 +104,42 @@ const NAV_SECTIONS = [
   },
 ];
 
+// Sign staff out after this long with no mouse/keyboard/touch activity, so an
+// unattended admin tab can't be used by someone else.
+const IDLE_LIMIT_MS = 30 * 60 * 1000;
+const ACTIVITY_EVENTS = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'];
+
+function useIdleSignOut(onIdle) {
+  const lastActive = useRef(0);
+  const onIdleRef = useRef(onIdle);
+  useEffect(() => { onIdleRef.current = onIdle; });
+
+  useEffect(() => {
+    // Activity is shared through localStorage so an idle second admin tab
+    // doesn't sign out the tab you're actually working in.
+    const KEY = 'adminLastActive';
+    const write = () => {
+      lastActive.current = Date.now();
+      try { localStorage.setItem(KEY, String(lastActive.current)); } catch { /* storage full/blocked */ }
+    };
+    write();
+    const bump = () => {
+      if (Date.now() - lastActive.current > 5000) write(); // throttle writes
+    };
+    ACTIVITY_EVENTS.forEach((e) => window.addEventListener(e, bump, { passive: true }));
+    // Checking on an interval (not one long timeout) also catches a laptop
+    // that slept past the limit.
+    const timer = setInterval(() => {
+      const shared = Number(localStorage.getItem(KEY)) || 0;
+      if (Date.now() - Math.max(shared, lastActive.current) > IDLE_LIMIT_MS) onIdleRef.current();
+    }, 30 * 1000);
+    return () => {
+      ACTIVITY_EVENTS.forEach((e) => window.removeEventListener(e, bump));
+      clearInterval(timer);
+    };
+  }, []);
+}
+
 export default function AdminLayout() {
   const { user, logout } = useAuthStore();
   const location = useLocation();
@@ -109,7 +148,18 @@ export default function AdminLayout() {
   const [collapsed, setCollapsed] = useState(false);
   const [anchorEl, setAnchorEl] = useState(null);
 
-  const handleLogout = () => { logout(); navigate('/login'); };
+  // Wait for the server to revoke the session before leaving the page
+  const handleLogout = async () => {
+    setAnchorEl(null);
+    await logout();
+    navigate('/login', { replace: true });
+  };
+
+  useIdleSignOut(async () => {
+    await logout();
+    toast('Signed out after 30 minutes of inactivity');
+    navigate('/login', { replace: true, state: { from: location } });
+  });
   const drawerWidth = collapsed ? DRAWER_MINI : DRAWER_FULL;
 
   const isActive = (path) =>
@@ -348,7 +398,8 @@ export default function AdminLayout() {
                   <Typography sx={{ fontSize: '0.75rem', color: '#6b7280' }}>{user?.email}</Typography>
                 </Box>
                 <Divider />
-                <MenuItem component={Link} to="/profile" sx={{ fontSize: '0.8125rem' }}>Profile</MenuItem>
+                <MenuItem component={Link} to="/admin/profile" onClick={() => setAnchorEl(null)}
+                  sx={{ fontSize: '0.8125rem' }}>Profile</MenuItem>
                 <MenuItem onClick={handleLogout} sx={{ fontSize: '0.8125rem', color: 'error.main' }}>
                   <LogoutIcon fontSize="small" sx={{ mr: 1 }} /> Logout
                 </MenuItem>
@@ -358,7 +409,11 @@ export default function AdminLayout() {
 
           {/* Content */}
           <Box sx={{ flex: 1, p: { xs: 2, md: 2.5 }, maxWidth: 1200, mx: 'auto', width: '100%' }}>
-            <Outlet />
+            <ErrorBoundary resetKey={location.pathname}>
+              <Suspense fallback={<PageLoader />}>
+                <Outlet />
+              </Suspense>
+            </ErrorBoundary>
           </Box>
         </Box>
       </Box>

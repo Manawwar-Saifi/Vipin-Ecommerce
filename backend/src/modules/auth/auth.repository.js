@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import User from './auth.model.js';
 
 /**
@@ -9,7 +10,32 @@ import User from './auth.model.js';
 
 /** Find user by email (includes password for auth checks) */
 export const findByEmail = (email) => {
-  return User.findOne({ email }).select('+password +refreshToken');
+  return User.findOne({ email }).select('+password +refreshToken +failedLoginAttempts +lockUntil');
+};
+
+/**
+ * Record a failed login atomically; lock the account once `maxAttempts` is
+ * reached. Atomic so parallel guesses can't slip past the counter.
+ */
+export const recordFailedLogin = async (userId, maxAttempts, lockMs) => {
+  const user = await User.findByIdAndUpdate(
+    userId,
+    { $inc: { failedLoginAttempts: 1 } },
+    { returnDocument: 'after' }
+  ).select('+failedLoginAttempts');
+  if (user && user.failedLoginAttempts >= maxAttempts) {
+    await User.updateOne(
+      { _id: userId },
+      { $set: { lockUntil: new Date(Date.now() + lockMs), failedLoginAttempts: 0 } }
+    );
+    return true; // now locked
+  }
+  return false;
+};
+
+/** Clear the failed-login counter and any lock after a successful login */
+export const resetFailedLogins = (userId) => {
+  return User.updateOne({ _id: userId }, { $set: { failedLoginAttempts: 0, lockUntil: null } });
 };
 
 /** Find user by ID */
@@ -22,9 +48,15 @@ export const findByIdWithPassword = (id) => {
   return User.findById(id).select('+password');
 };
 
+/**
+ * Refresh tokens are stored as SHA-256 hashes, so a database leak doesn't
+ * hand out usable sessions.
+ */
+const hashToken = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
+
 /** Find user by refresh token */
 export const findByRefreshToken = (refreshToken) => {
-  return User.findOne({ refreshToken }).select('+refreshToken');
+  return User.findOne({ refreshToken: hashToken(refreshToken) }).select('+refreshToken');
 };
 
 /** Find user by hashed password reset token */
@@ -50,7 +82,11 @@ export const create = (userData) => {
 
 /** Update refresh token for a user */
 export const updateRefreshToken = (userId, refreshToken) => {
-  return User.findByIdAndUpdate(userId, { refreshToken }, { returnDocument: 'after' });
+  return User.findByIdAndUpdate(
+    userId,
+    { refreshToken: refreshToken ? hashToken(refreshToken) : null },
+    { returnDocument: 'after' }
+  );
 };
 
 /** Clear refresh token (logout) */

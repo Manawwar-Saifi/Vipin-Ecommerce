@@ -3,14 +3,17 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { DataGrid } from '@mui/x-data-grid';
 import {
   Box, Typography, Button, Chip, Dialog, DialogTitle, DialogContent,
-  DialogActions, TextField, Grid, Switch, FormControlLabel,
+  DialogActions, TextField, Grid, Switch, FormControlLabel, MenuItem,
 } from '@mui/material';
 import { Add as AddIcon, Delete as DeleteIcon } from '@mui/icons-material';
 import toast from 'react-hot-toast';
 import * as adminApi from '../../../api/adminApi';
 import ConfirmDialog from '../../../components/ConfirmDialog';
 
-const INIT = { name: '', description: '', baseRate: '', perKgRate: '', freeAbove: '', minDays: '', maxDays: '', isActive: true };
+// `type` is required by the API and is what checkout selects by
+// (standard / express / overnight)
+const SHIPPING_TYPES = ['standard', 'express', 'overnight'];
+const INIT = { name: '', type: 'standard', description: '', baseRate: '', perKgRate: '', freeAbove: '', minDays: '', maxDays: '', isActive: true };
 
 export default function AdminShippingPage() {
   const qc = useQueryClient();
@@ -53,7 +56,7 @@ export default function AdminShippingPage() {
   const openEdit = (row) => {
     setEditId(row._id);
     setForm({
-      name: row.name || '', description: row.description || '',
+      name: row.name || '', type: row.type || 'standard', description: row.description || '',
       baseRate: row.baseRate ?? '', perKgRate: row.perKgRate ?? '', freeAbove: row.freeAbove ?? '',
       minDays: row.estimatedDays?.min ?? '', maxDays: row.estimatedDays?.max ?? '',
       isActive: row.isActive ?? true,
@@ -62,10 +65,10 @@ export default function AdminShippingPage() {
   };
 
   const buildPayload = () => ({
-    name: form.name, description: form.description,
+    name: form.name, type: form.type, description: form.description,
     baseRate: Number(form.baseRate) || 0,
     perKgRate: Number(form.perKgRate) || 0,
-    freeAbove: Number(form.freeAbove) || undefined,
+    freeAbove: Number(form.freeAbove) || 0,
     estimatedDays: { min: Number(form.minDays) || 1, max: Number(form.maxDays) || 7 },
     isActive: form.isActive,
   });
@@ -121,6 +124,11 @@ export default function AdminShippingPage() {
         <DialogContent>
           <Grid container spacing={2} sx={{ mt: 0.5 }}>
             <Grid size={8}><TextField fullWidth label="Method Name *" {...f('name')} placeholder="Standard Delivery" /></Grid>
+            <Grid size={4}>
+              <TextField select fullWidth label="Type *" {...f('type')}>
+                {SHIPPING_TYPES.map((t) => <MenuItem key={t} value={t} sx={{ textTransform: 'capitalize' }}>{t}</MenuItem>)}
+              </TextField>
+            </Grid>
             <Grid size={4} sx={{ display: 'flex', alignItems: 'center' }}>
               <FormControlLabel
                 control={<Switch checked={form.isActive} onChange={(e) => setForm((p) => ({ ...p, isActive: e.target.checked }))} />}

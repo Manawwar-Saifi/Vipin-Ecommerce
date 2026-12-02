@@ -124,6 +124,10 @@ const userSchema = new mongoose.Schema(
 
     // ── Account status ────────────────────────────────────────────
     lastLogin: { type: Date, default: null },
+
+    // ── Brute-force protection (see auth.service login) ───────────
+    failedLoginAttempts: { type: Number, default: 0, select: false },
+    lockUntil: { type: Date, default: null, select: false },
     isActive: { type: Boolean, default: true },
 
     // ── Password hashing version ─────────────────────────────────────
@@ -150,6 +154,8 @@ const userSchema = new mongoose.Schema(
         delete ret.emailVerifyExpires;
         delete ret.passwordResetToken;
         delete ret.passwordResetExpires;
+        delete ret.failedLoginAttempts;
+        delete ret.lockUntil;
         delete ret.__v;
         return ret;
       },
@@ -185,14 +191,10 @@ userSchema.methods.comparePassword = async function (candidatePassword) {
     // Legacy bcrypt hash — verify and re-hash with argon2id on next save
     const isMatch = await bcrypt.compare(candidatePassword, this.password);
     if (isMatch) {
-      // Re-hash with argon2id on next save by marking password as modified
-      this.passwordVersion = 'argon2id';
-      this.password = await argon2.hash(this.password, {
-        type: argon2.argon2id,
-        memoryCost: 65536,
-        timeCost: 3,
-        parallelism: 4,
-      });
+      // Upgrade to argon2id: set the PLAINTEXT password and let the pre-save
+      // hook hash it (hashing here too would double-hash, and hashing the old
+      // bcrypt hash would lock the user out).
+      this.password = candidatePassword;
       await this.save();
     }
     return isMatch;

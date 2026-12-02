@@ -23,7 +23,14 @@ export default defineConfig([
       },
     },
     rules: {
-      'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]' }],
+      // Capitalised names (components, e.g. `{ icon: Icon }`) are used in JSX,
+      // which core ESLint can't see without eslint-plugin-react.
+      'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]', argsIgnorePattern: '^[A-Z_]' }],
     },
+  },
+  {
+    // Node-side config files (Playwright, Vite) run under Node, not the browser
+    files: ['*.config.js', 'tests/**/*.js'],
+    languageOptions: { globals: { ...globals.node } },
   },
 ])

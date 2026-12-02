@@ -3,7 +3,16 @@ import { useParams, Link } from 'react-router-dom';
 import {
   HiChevronLeft, HiCheck, HiTruck, HiLocationMarker, HiCreditCard,
 } from 'react-icons/hi';
+import { useQueryClient } from '@tanstack/react-query';
+import toast from 'react-hot-toast';
 import { useMyOrder, useCancelOrder } from '../../../hooks/useOrders';
+import {
+  createPaymentIntentApi,
+  confirmPaymentApi,
+  createCODAdvanceIntentApi,
+  confirmCODAdvanceApi,
+} from '../../../api/paymentApi';
+import { openRazorpay } from '../../../lib/razorpay';
 import dayjs from 'dayjs';
 
 const TIMELINE_ORDER = ['pending', 'confirmed', 'processing', 'shipped', 'delivered'];
@@ -23,6 +32,8 @@ export default function OrderDetailPage() {
   const cancelOrder = useCancelOrder();
   const [cancelReason, setCancelReason] = useState('');
   const [showCancel, setShowCancel] = useState(false);
+  const [paying, setPaying] = useState(false);
+  const qc = useQueryClient();
 
   if (isLoading) {
     return (
@@ -46,14 +57,67 @@ export default function OrderDetailPage() {
     );
   }
 
-  const canCancel = ['pending', 'confirmed'].includes(order.orderStatus);
+  // Paid online orders need a refund, so customers cancel those via support
+  const paidOnline = order.paymentMethod !== 'cod' && order.paymentStatus === 'paid';
+  const canCancel = ['pending', 'confirmed'].includes(order.orderStatus) && !paidOnline;
   const currentStepIndex = TIMELINE_ORDER.indexOf(order.orderStatus);
   const isCancelled = ['cancelled', 'return_requested', 'returned', 'refunded'].includes(order.orderStatus);
+
+  // Unfinished payment (Razorpay dismissed/failed, or COD advance not paid)
+  const needsOnlinePayment =
+    order.orderStatus === 'pending' &&
+    order.paymentMethod === 'razorpay' &&
+    order.paymentStatus !== 'paid';
+  const needsAdvance =
+    order.orderStatus === 'pending' &&
+    order.paymentMethod === 'cod' &&
+    order.codAdvance?.amount > 0 &&
+    !order.codAdvance?.paid;
 
   const handleCancel = () => {
     if (!cancelReason.trim()) return;
     cancelOrder.mutate({ id: order._id, reason: cancelReason });
     setShowCancel(false);
+  };
+
+  const handlePay = async () => {
+    setPaying(true);
+    try {
+      const prefill = {
+        name: order.shippingAddress?.fullName,
+        contact: order.shippingAddress?.phone,
+      };
+      const toConfirm = (response) => ({
+        orderId: order._id,
+        razorpayOrderId: response.razorpay_order_id,
+        razorpayPaymentId: response.razorpay_payment_id,
+        razorpaySignature: response.razorpay_signature,
+      });
+
+      if (needsAdvance) {
+        const intent = (await createCODAdvanceIntentApi(order._id)).data.data;
+        await openRazorpay(intent, {
+          description: `COD Advance — Order ${order.orderNumber}`,
+          prefill,
+          onPaid: (r) => confirmCODAdvanceApi(toConfirm(r)),
+        });
+        toast.success('Advance paid. The balance is due on delivery.');
+      } else {
+        const intent = (await createPaymentIntentApi(order._id)).data.data;
+        await openRazorpay(intent, {
+          description: `Order ${order.orderNumber}`,
+          prefill,
+          onPaid: (r) => confirmPaymentApi({ ...toConfirm(r), method: 'razorpay' }),
+        });
+        toast.success('Payment successful');
+      }
+      qc.invalidateQueries({ queryKey: ['myOrder', orderNumber] });
+      qc.invalidateQueries({ queryKey: ['myOrders'] });
+    } catch (err) {
+      toast.error(err?.response?.data?.message || err?.message || 'Payment failed');
+    } finally {
+      setPaying(false);
+    }
   };
 
   return (
@@ -79,15 +143,33 @@ export default function OrderDetailPage() {
               Placed on {dayjs(order.createdAt).format('DD MMM YYYY · h:mm A')}
             </p>
           </div>
-          {canCancel && !showCancel && (
-            <button
-              onClick={() => setShowCancel(true)}
-              className="px-4 py-2 rounded-full border border-[#e5e7eb] text-[#e01b23] text-[12px] font-semibold hover:bg-[#f2f4f8] transition"
-            >
-              Cancel Order
-            </button>
-          )}
+          <div className="flex flex-wrap gap-2">
+            {(needsOnlinePayment || needsAdvance) && (
+              <button
+                type="button"
+                onClick={handlePay}
+                disabled={paying}
+                className="px-5 py-2 rounded-full bg-gradient-to-r from-[#1e88ff] to-[#0b5fd1] text-white text-[12px] font-semibold shadow hover:shadow-md transition disabled:opacity-60"
+              >
+                {paying ? 'Opening payment…' : needsAdvance ? `Pay advance ${fmt(order.codAdvance.amount)}` : `Pay now ${fmt(order.total)}`}
+              </button>
+            )}
+            {canCancel && !showCancel && (
+              <button
+                type="button"
+                onClick={() => setShowCancel(true)}
+                className="px-4 py-2 rounded-full border border-[#e5e7eb] text-[#e01b23] text-[12px] font-semibold hover:bg-[#f2f4f8] transition"
+              >
+                Cancel Order
+              </button>
+            )}
+          </div>
         </div>
+        {paidOnline && ['pending', 'confirmed'].includes(order.orderStatus) && (
+          <p className="-mt-5 mb-6 text-[12px] text-[#6b7280]">
+            Need to cancel this paid order? Please contact support so we can refund you.
+          </p>
+        )}
 
         {/* Cancel dialog */}
         {showCancel && (

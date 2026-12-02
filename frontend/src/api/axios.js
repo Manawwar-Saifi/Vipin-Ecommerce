@@ -20,20 +20,33 @@ const api = axios.create({
   },
 });
 
+// ── CSRF: read the claim embedded in the access token ────────────────
+// The backend puts a random `csrf` claim in every access token and requires
+// it back in X-CSRF-Token. Reading it from the token being sent (rather than
+// keeping a separate copy in the store) means it survives page reloads and
+// silent token refreshes.
+function getCsrfFromToken(token) {
+  try {
+    const payload = token.split('.')[1];
+    const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'));
+    return JSON.parse(json).csrf || null;
+  } catch {
+    return null;
+  }
+}
+
 // ── Request interceptor: attach access token + CSRF token ─────────────
 api.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('accessToken');
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
-    }
 
-    // Attach CSRF token on state-changing requests
-    const stateChanging = ['post', 'put', 'patch', 'delete'].includes(
-      (config.method || 'get').toLowerCase()
-    );
-    if (stateChanging) {
-      const { csrf } = useAuthStore.getState();
+      // Attach CSRF token on state-changing requests
+      const stateChanging = ['post', 'put', 'patch', 'delete'].includes(
+        (config.method || 'get').toLowerCase()
+      );
+      const csrf = stateChanging ? getCsrfFromToken(token) : null;
       if (csrf) {
         config.headers['X-CSRF-Token'] = csrf;
       }
@@ -100,16 +113,15 @@ api.interceptors.response.use(
       originalRequest.headers.Authorization = `Bearer ${newToken}`;
       return api(originalRequest);
     } catch (refreshError) {
-      // Refresh failed — clear tokens and redirect to login
+      // Refresh failed — the session is over. Clear it and let the route
+      // guards send the user to /login if the current page needs auth.
+      // (No hard redirect: guests on public pages must keep browsing.)
       processQueue(refreshError, null);
       localStorage.removeItem('accessToken');
+      useAuthStore.getState().clearSession();
 
-      // Only redirect if not already on login page
-      if (window.location.pathname !== '/login') {
-        window.location.href = '/login';
-      }
-
-      return Promise.reject(refreshError);
+      // Surface the ORIGINAL error (e.g. 401 "login required") to the caller
+      return Promise.reject(error);
     } finally {
       isRefreshing = false;
     }
