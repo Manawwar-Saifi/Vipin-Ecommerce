@@ -26,11 +26,38 @@ export const requestReturn = async (userId, { orderId, reason, items }) => {
     throw ApiError.badRequest('Can only return delivered orders');
   }
 
+  // Every returned item must be a line of THIS order, in at most the ordered
+  // quantity. (Otherwise a "return" could add arbitrary stock.)
+  if (!Array.isArray(items) || items.length === 0) {
+    throw ApiError.badRequest('Select at least one item to return');
+  }
+  const remaining = new Map(); // "productId:variantId" -> qty still returnable
+  for (const line of order.items) {
+    const key = `${line.product}:${line.variant || ''}`;
+    remaining.set(key, (remaining.get(key) || 0) + line.quantity);
+  }
+  const validatedItems = items.map((it) => {
+    const product = String(it.product?._id || it.product || '');
+    // If the customer didn't name a variant, match the order line for that product
+    const variant =
+      it.variant ??
+      order.items.find((l) => String(l.product) === product)?.variant ??
+      null;
+    const key = `${product}:${variant || ''}`;
+    const qty = Number(it.quantity);
+    const left = remaining.get(key) || 0;
+    if (!Number.isInteger(qty) || qty < 1 || qty > left) {
+      throw ApiError.badRequest('Return items must match the items and quantities of this order');
+    }
+    remaining.set(key, left - qty);
+    return { product, variant, quantity: qty, reason: it.reason || '' };
+  });
+
   const returnRequest = await returnRepo.create({
     order: orderId,
     user: userId,
     reason,
-    items,
+    items: validatedItems,
     statusHistory: [{ status: RETURN_STATUS.REQUESTED, note: 'Return requested by customer' }],
   });
 
@@ -68,15 +95,25 @@ export const updateStatus = async (returnId, { status, note, refundAmount }, adm
   ret.status = status;
   ret.statusHistory.push({ status, note, updatedBy: adminId });
 
-  if (refundAmount !== undefined) ret.refundAmount = refundAmount;
+  const order = await Order.findById(ret.order);
 
-  // On completion: restore stock + update order
+  if (refundAmount !== undefined) {
+    const amount = Number(refundAmount);
+    const max = Number(order?.total || 0);
+    if (Number.isNaN(amount) || amount < 0 || amount > max) {
+      throw ApiError.badRequest(`Refund amount must be between 0 and the order total (₹${max})`);
+    }
+    ret.refundAmount = amount;
+  }
+
+  // On completion: restore stock + update order.
+  // NOTE: the refund itself is not sent to the payment gateway — the admin
+  // issues it from the Razorpay dashboard; this records the amount.
   if (status === RETURN_STATUS.COMPLETED) {
     for (const item of ret.items) {
-      await inventoryService.releaseStock(item.product, null, item.quantity);
+      await inventoryService.releaseStock(item.product, item.variant || null, item.quantity);
     }
 
-    const order = await Order.findById(ret.order);
     if (order) {
       order.orderStatus = ORDER_STATUS.RETURNED;
       order.statusHistory.push({ status: ORDER_STATUS.RETURNED, note: 'Return completed', updatedBy: adminId });

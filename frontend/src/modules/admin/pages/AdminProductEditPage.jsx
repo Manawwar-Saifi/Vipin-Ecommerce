@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useNavigate, useParams, Link as RouterLink } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -98,8 +98,12 @@ export default function AdminProductEditPage() {
     },
   });
 
-  useEffect(() => {
-    if (product) {
+  // Fill the form once per loaded product (state adjusted during render —
+  // React's recommended alternative to setState inside an effect)
+  const [loadedProductId, setLoadedProductId] = useState(null);
+  if (product && product._id !== loadedProductId) {
+    setLoadedProductId(product._id);
+    {
       const hasSale = product.salePrice != null && product.salePrice < product.regularPrice;
       setSlugTouched(true);
       setForm({
@@ -135,7 +139,7 @@ export default function AdminProductEditPage() {
         })),
       });
     }
-  }, [product]);
+  }
 
   const updateMut = useMutation({
     mutationFn: ({ id: pid, data }) => adminApi.updateProductApi(pid, data),

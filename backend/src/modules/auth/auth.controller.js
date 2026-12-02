@@ -116,7 +116,11 @@ export const resetPassword = asyncHandler(async (req, res) => {
 // ── Change Password ─────────────────────────────────────────────────
 export const changePassword = asyncHandler(async (req, res) => {
   const { currentPassword, newPassword } = req.body;
-  await authService.changePassword(req.user._id, currentPassword, newPassword);
+  const { refreshToken } = await authService.changePassword(
+    req.user._id, currentPassword, newPassword
+  );
+  // Keep this session alive with the rotated refresh token (others are revoked)
+  res.cookie('refreshToken', refreshToken, REFRESH_COOKIE_OPTIONS);
 
   res.status(200).json(ApiResponse.ok(null, 'Password changed successfully'));
 });
@@ -132,7 +136,9 @@ export const verifyEmail = asyncHandler(async (req, res) => {
 export const resendVerification = asyncHandler(async (req, res) => {
   await authService.resendVerification(req.body.email);
 
-  res.status(200).json(ApiResponse.ok(null, 'Verification email sent'));
+  res.status(200).json(
+    ApiResponse.ok(null, 'If that account exists and is unverified, a verification email has been sent')
+  );
 });
 
 // ── Get Me (Current User) ───────────────────────────────────────────

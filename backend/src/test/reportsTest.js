@@ -7,7 +7,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
 import mongoose from 'mongoose';
 import env from '../config/env.js';
-import connectDB from '../config/db.js';
+import testMongoUri from './testDb.js';
 import { generateReport, listReports, getReport } from '../modules/reports/report.service.js';
 import User from '../modules/auth/auth.model.js';
 import Order from '../modules/order/order.model.js';
@@ -18,7 +18,7 @@ let dbAvailable = false;
 describe('Reports Module', () => {
   beforeEach(async () => {
     try {
-      await connectDB();
+      await mongoose.connect(testMongoUri);
       dbAvailable = true;
     } catch (err) {
       dbAvailable = false;

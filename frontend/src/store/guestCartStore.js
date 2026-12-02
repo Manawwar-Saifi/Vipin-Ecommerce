@@ -9,7 +9,10 @@ const useGuestCartStore = create(
       addItem: (product, variantId = null, quantity = 1) => {
         set((state) => {
           const variant = product.variants?.find((v) => v._id === variantId) ?? null;
-          const price = variant?.price ?? product.price ?? 0;
+          // Products/variants store regularPrice + optional salePrice (no `price` field)
+          const priceOf = (p) =>
+            p ? p.effectivePrice ?? p.salePrice ?? p.regularPrice ?? p.price ?? null : null;
+          const price = priceOf(variant) ?? priceOf(product) ?? 0;
           const existing = state.items.find(
             (i) => i.product._id === product._id && i.variantId === variantId
           );
@@ -30,7 +33,7 @@ const useGuestCartStore = create(
                   name: product.name,
                   slug: product.slug,
                   images: product.images,
-                  price: product.price,
+                  price,
                 },
                 variantId,
                 variant: variant ? { _id: variant._id, name: variant.name } : null,

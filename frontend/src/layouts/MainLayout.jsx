@@ -1,8 +1,10 @@
-import { useState } from 'react';
+import { useState, Suspense } from 'react';
 import { Outlet, Link, useNavigate, useLocation } from 'react-router-dom';
+import ErrorBoundary from '../components/ErrorBoundary';
+import PageLoader from '../components/PageLoader';
 import {
   HiShoppingCart, HiHeart, HiUser, HiSearch,
-  HiMenu, HiX, HiChevronDown, HiLocationMarker, HiOfficeBuilding,
+  HiMenu, HiX, HiChevronDown, HiLocationMarker, HiOfficeBuilding, HiLogout,
 } from 'react-icons/hi';
 import useAuthStore from '../store/authStore';
 import useUIStore from '../store/uiStore';
@@ -95,7 +97,7 @@ export default function MainLayout() {
     },
     {
       label: 'More',
-      to: '/pages',
+      to: '/pages/about',
       dropdown: 'items',
       items: [
         { label: 'About Us', to: '/pages/about' },
@@ -209,7 +211,7 @@ export default function MainLayout() {
               </button>
 
               {/* Stores */}
-              <Link to="/pages" className="hidden md:flex flex-col items-center justify-center gap-0.5 px-3 py-1 text-[#4b5563] hover:text-[#0a0a0f] transition">
+              <Link to="/pages/stores" className="hidden md:flex flex-col items-center justify-center gap-0.5 px-3 py-1 text-[#4b5563] hover:text-[#0a0a0f] transition">
                 <HiOfficeBuilding className="w-[22px] h-[22px]" />
                 <span className="text-[11px] font-medium">STORES</span>
               </Link>
@@ -225,6 +227,19 @@ export default function MainLayout() {
                   <HiUser className="w-[22px] h-[22px]" />
                   <span className="text-[11px] font-medium">ACCOUNT</span>
                 </Link>
+              )}
+
+              {/* Logout (desktop — the mobile menu has its own) */}
+              {isAuthenticated && (
+                <button
+                  type="button"
+                  onClick={async () => { await logout(); navigate('/'); }}
+                  className="hidden sm:flex flex-col items-center justify-center gap-0.5 px-3 py-1 text-[#4b5563] hover:text-[#e01b23] transition"
+                  aria-label="Log out"
+                >
+                  <HiLogout className="w-[22px] h-[22px]" />
+                  <span className="text-[11px] font-medium">LOGOUT</span>
+                </button>
               )}
 
               {/* Wishlist */}
@@ -523,7 +538,11 @@ export default function MainLayout() {
 
       {/* ═══ Content ═══ */}
       <main id="main-content" className="flex-1" tabIndex={-1}>
-        <Outlet />
+        <ErrorBoundary resetKey={location.pathname}>
+          <Suspense fallback={<PageLoader />}>
+            <Outlet />
+          </Suspense>
+        </ErrorBoundary>
       </main>
 
       {/* ═══ Footer ═══ */}
@@ -536,7 +555,7 @@ export default function MainLayout() {
               <h4 className="text-[18px] font-bold text-[#f2f4f8] mb-6">Quick links</h4>
               <ul className="space-y-4">
                 {[
-                  { label: 'Customer Reviews', to: '/reviews' },
+                  { label: 'Customer Reviews', to: '/products?sort=-ratings.average' },
                   { label: 'Our Blogs', to: '/pages/blog' },
                   { label: 'Store Locator', to: '/pages/stores' },
                   { label: 'About Us', to: '/pages/about' },

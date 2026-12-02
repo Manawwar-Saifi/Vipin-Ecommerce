@@ -1,10 +1,13 @@
 import crypto from 'crypto';
+import jwt from 'jsonwebtoken';
+import env from '../../config/env.js';
 import ApiError from '../../utils/ApiError.js';
 import * as authRepo from './auth.repository.js';
 import {
   sendWelcomeEmail,
   sendPasswordResetEmail,
   sendPasswordChangedEmail,
+  sendVerificationEmail,
 } from '../../utils/email.js';
 
 /**
@@ -13,6 +16,13 @@ import {
  * Handles: register, login, token refresh, logout,
  * forgot/reset password, email verification, change password.
  */
+
+// Account lockout: after this many wrong passwords in a row the account is
+// locked for LOGIN_LOCK_MINUTES (on top of the per-IP auth rate limit).
+const MAX_LOGIN_ATTEMPTS = Number(process.env.MAX_LOGIN_ATTEMPTS) || 5;
+const LOGIN_LOCK_MINUTES = Number(process.env.LOGIN_LOCK_MINUTES) || 15;
+
+const STAFF_PASSWORD_RULE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{12,128}$/;
 
 // ── Register ────────────────────────────────────────────────────────
 export const register = async ({ firstName, lastName, email, password, phone }) => {
@@ -35,9 +45,12 @@ export const register = async ({ firstName, lastName, email, password, phone }) 
   const verifyToken = user.generateEmailVerifyToken();
   await authRepo.save(user);
 
-  // Fire-and-forget welcome email (non-blocking — won't fail register)
+  // Fire-and-forget welcome + verification emails (non-blocking — won't fail register)
   sendWelcomeEmail(user).catch((err) =>
     console.error('[auth] welcome email failed:', err.message)
+  );
+  sendVerificationEmail(user, verifyToken).catch((err) =>
+    console.error('[auth] verification email failed:', err.message)
   );
 
   // Generate auth tokens (includes CSRF claim)
@@ -64,15 +77,35 @@ export const login = async ({ email, password }) => {
     throw ApiError.unauthorized('Invalid email or password');
   }
 
-  // Check if account is active
-  if (!user.isActive) {
-    throw ApiError.unauthorized('Account has been deactivated. Contact support');
+  // Locked after repeated failures — refuse before even checking the password
+  if (user.lockUntil && user.lockUntil > new Date()) {
+    const mins = Math.ceil((user.lockUntil - Date.now()) / 60000);
+    throw ApiError.tooMany(
+      `Too many failed login attempts. Try again in ${mins} minute${mins === 1 ? '' : 's'}`
+    );
   }
 
   // Compare password
   const isMatch = await user.comparePassword(password);
   if (!isMatch) {
+    const locked = await authRepo.recordFailedLogin(
+      user._id, MAX_LOGIN_ATTEMPTS, LOGIN_LOCK_MINUTES * 60 * 1000
+    );
+    if (locked) {
+      throw ApiError.tooMany(
+        `Too many failed login attempts. Try again in ${LOGIN_LOCK_MINUTES} minutes`
+      );
+    }
     throw ApiError.unauthorized('Invalid email or password');
+  }
+
+  // Only reveal "deactivated" to someone who knows the password
+  if (!user.isActive) {
+    throw ApiError.unauthorized('Account has been deactivated. Contact support');
+  }
+
+  if (user.failedLoginAttempts || user.lockUntil) {
+    await authRepo.resetFailedLogins(user._id);
   }
 
   // Generate tokens (includes CSRF claim)
@@ -92,9 +125,17 @@ export const refreshToken = async (token) => {
     throw ApiError.unauthorized('Refresh token is required');
   }
 
-  // Find user by refresh token
+  // Verify signature + expiry before touching the DB
+  let decoded;
+  try {
+    decoded = jwt.verify(token, env.jwt.refreshSecret);
+  } catch {
+    throw ApiError.unauthorized('Invalid or expired refresh token');
+  }
+
+  // Find user by refresh token (must be the CURRENT one — rotated tokens fail)
   const user = await authRepo.findByRefreshToken(token);
-  if (!user) {
+  if (!user || user._id.toString() !== String(decoded.id)) {
     throw ApiError.unauthorized('Invalid refresh token');
   }
 
@@ -156,6 +197,11 @@ export const resetPassword = async (token, newPassword) => {
   user.passwordResetExpires = undefined;
   await authRepo.save(user);
 
+  // Sign out every existing session — whoever had the old password is out
+  await authRepo.clearRefreshToken(user._id);
+  // Proven owner of the inbox — lift any brute-force lock
+  await authRepo.resetFailedLogins(user._id);
+
   // Confirm the reset via email (fire-and-forget)
   sendPasswordChangedEmail(user).catch((err) =>
     console.error('[auth] password-changed email failed:', err.message)
@@ -176,14 +222,32 @@ export const changePassword = async (userId, currentPassword, newPassword) => {
     throw ApiError.badRequest('Current password is incorrect');
   }
 
+  if (newPassword === currentPassword) {
+    throw ApiError.badRequest('New password must be different from the current password');
+  }
+
+  // Staff accounts control the whole store — require a stronger password
+  if (user.role !== 'customer' && !STAFF_PASSWORD_RULE.test(newPassword)) {
+    throw ApiError.badRequest(
+      'Staff passwords need at least 12 characters, with upper & lower case letters, a number and a symbol'
+    );
+  }
+
   // Set new password (pre-save hook hashes it)
   user.password = newPassword;
   await authRepo.save(user);
+
+  // Rotate the refresh token: every OTHER session is signed out, and the
+  // caller gets a fresh token so the current session continues.
+  const newRefreshToken = user.generateRefreshToken();
+  await authRepo.updateRefreshToken(user._id, newRefreshToken);
 
   // Notify the user their password was changed (fire-and-forget)
   sendPasswordChangedEmail(user).catch((err) =>
     console.error('[auth] password-changed email failed:', err.message)
   );
+
+  return { refreshToken: newRefreshToken };
 };
 
 // ── Verify Email ────────────────────────────────────────────────────
@@ -211,22 +275,18 @@ export const verifyEmail = async (token) => {
 // ── Resend Verification ─────────────────────────────────────────────
 export const resendVerification = async (email) => {
   const user = await authRepo.findByEmail(email);
-  if (!user) {
-    throw ApiError.notFound('User not found');
-  }
 
-  if (user.isEmailVerified) {
-    throw ApiError.badRequest('Email is already verified');
-  }
+  // Same response whether or not the account exists / is verified, so this
+  // endpoint can't be used to discover which emails are registered.
+  if (!user || user.isEmailVerified) return;
 
   // Generate new verification token
   const verifyToken = user.generateEmailVerifyToken();
   await authRepo.save(user);
 
-  // TODO: Send verification email
-  console.log(`📧 Resend verify token for ${email}: ${verifyToken}`);
-
-  return verifyToken;
+  sendVerificationEmail(user, verifyToken).catch((err) =>
+    console.error('[auth] verification email failed:', err.message)
+  );
 };
 
 // ── Get Current User ────────────────────────────────────────────────

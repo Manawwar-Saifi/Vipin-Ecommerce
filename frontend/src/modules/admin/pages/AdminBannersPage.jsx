@@ -9,10 +9,11 @@ import { Add as AddIcon, Edit as EditIcon, Delete as DeleteIcon } from '@mui/ico
 import toast from 'react-hot-toast';
 import dayjs from 'dayjs';
 import * as adminApi from '../../../api/adminApi';
+import { uploadImageApi } from '../../../api/uploadApi';
 import ConfirmDialog from '../../../components/ConfirmDialog';
 
 const POS_COLORS = { hero: 'secondary', sidebar: 'info', popup: 'warning' };
-const INIT = { title: '', link: '', position: 'hero', isActive: true, sortOrder: 0, startDate: '', endDate: '' };
+const INIT = { title: '', image: '', link: '', position: 'hero', isActive: true, sortOrder: 0, startDate: '', endDate: '' };
 
 export default function AdminBannersPage() {
   const qc = useQueryClient();
@@ -20,6 +21,22 @@ export default function AdminBannersPage() {
   const [form, setForm] = useState(INIT);
   const [editId, setEditId] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(null);
+  const [uploading, setUploading] = useState(false);
+
+  const handleImageSelect = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploading(true);
+    try {
+      const { url } = await uploadImageApi(file, 'banners');
+      setForm((p) => ({ ...p, image: url }));
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Image upload failed');
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const { data: banners = [], isLoading } = useQuery({
     queryKey: ['admin', 'banners'],
@@ -55,7 +72,7 @@ export default function AdminBannersPage() {
 
   const openEdit = (b) => {
     setEditId(b._id);
-    setForm({ title: b.title, link: b.link || '', position: b.position, isActive: b.isActive, sortOrder: b.sortOrder || 0, startDate: b.startDate ? dayjs(b.startDate).format('YYYY-MM-DD') : '', endDate: b.endDate ? dayjs(b.endDate).format('YYYY-MM-DD') : '' });
+    setForm({ title: b.title, image: b.image || '', link: b.link || '', position: b.position, isActive: b.isActive, sortOrder: b.sortOrder || 0, startDate: b.startDate ? dayjs(b.startDate).format('YYYY-MM-DD') : '', endDate: b.endDate ? dayjs(b.endDate).format('YYYY-MM-DD') : '' });
     setDialog(true);
   };
 
@@ -107,6 +124,16 @@ export default function AdminBannersPage() {
         <DialogTitle>{editId ? 'Edit Banner' : 'New Banner'}</DialogTitle>
         <DialogContent>
           <TextField fullWidth label="Title" sx={{ mt: 1, mb: 2 }} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
+          <Box sx={{ mb: 2 }}>
+            {form.image && (
+              <Box component="img" src={form.image} alt="Banner preview"
+                sx={{ width: '100%', maxHeight: 160, objectFit: 'cover', borderRadius: 1, mb: 1 }} />
+            )}
+            <Button variant="outlined" component="label" disabled={uploading}>
+              {uploading ? 'Uploading…' : form.image ? 'Change image' : 'Upload image'}
+              <input hidden type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={handleImageSelect} />
+            </Button>
+          </Box>
           <TextField fullWidth label="Link URL" sx={{ mb: 2 }} value={form.link} onChange={(e) => setForm({ ...form, link: e.target.value })} />
           <Grid container spacing={2}>
             <Grid size={6}>

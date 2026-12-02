@@ -7,6 +7,7 @@
 
 import mongoose from 'mongoose';
 import env from '../config/env.js';
+import testMongoUri from './testDb.js';
 import app from '../../app.js';
 
 const BASE = 'http://localhost:5051/api/v1';
@@ -17,9 +18,14 @@ let addressId = '';
 let staffId = '';
 
 // ── Helpers ─────────────────────────────────────────────────────────
+const csrfOf = (t) => {
+  try { return JSON.parse(Buffer.from(t.split('.')[1], 'base64url').toString()).csrf || ''; } catch { return ''; }
+};
 async function request(method, path, body = null, token = null) {
   const headers = { 'Content-Type': 'application/json' };
   if (token) headers['Authorization'] = `Bearer ${token}`;
+  // Mutations need the CSRF claim from the access token echoed back
+  if (token) headers['X-CSRF-Token'] = csrfOf(token);
 
   const opts = { method, headers };
   if (body) opts.body = JSON.stringify(body);
@@ -46,7 +52,7 @@ async function runTests() {
 
   // Clean up test data
   const User = mongoose.model('User');
-  await User.deleteMany({ email: { $in: ['customer@test.com', 'editor@test.com', 'newadmin@test.com'] } });
+  await User.deleteMany({ email: { $in: ['customer@test.com', 'editor@test.com', 'newadmin@test.com', 'weakstaff@test.com', 'lockout@test.com'] } });
 
   // ── 1. Register ───────────────────────────────────────────────────
   console.log('Register:');
@@ -100,7 +106,7 @@ async function runTests() {
   console.log('\nGet Me:');
   const me = await request('GET', '/auth/me', null, accessToken);
   assert(me.status === 200, 'Get me returns 200');
-  assert(me.data.data?.firstName === 'BudsWiser', 'Correct user returned');
+  assert(me.data.data?.firstName === 'Aman', 'Correct user returned');
   assert(!me.data.data?.password, 'Password not exposed');
 
   // ── 7. Get Me (no token) ──────────────────────────────────────────
@@ -202,7 +208,7 @@ async function runTests() {
   console.log('\nCreate Staff:');
   const createStaff = await request('POST', '/users/staff', {
     firstName: 'Editor', lastName: 'User',
-    email: 'editor@test.com', password: 'Test@1234',
+    email: 'editor@test.com', password: 'Editor@Pass1234',
     role: 'editor',
     permissions: ['product:view', 'product:create', 'product:edit'],
   }, adminToken);
@@ -239,10 +245,33 @@ async function runTests() {
   console.log('\nCreate Admin:');
   const newAdmin = await request('POST', '/users/admin', {
     firstName: 'New', lastName: 'Admin',
-    email: 'newadmin@test.com', password: 'Admin@1234',
+    email: 'newadmin@test.com', password: 'NewAdmin@Pass123',
   }, adminToken);
   assert(newAdmin.status === 201, 'Create admin returns 201');
   assert(newAdmin.data.data?.role === 'admin', 'Role is admin');
+
+  // ── 23. Staff accounts need strong passwords ──────────────────────
+  console.log('\nStaff Password Strength:');
+  const weakStaff = await request('POST', '/users/staff', {
+    firstName: 'Weak', lastName: 'Staff', email: 'weakstaff@test.com',
+    password: 'Test@1234', role: 'editor', permissions: ['product:view'],
+  }, adminToken);
+  assert(weakStaff.status === 400, 'Weak staff password rejected (400)');
+  assert(/12 characters/.test(JSON.stringify(weakStaff.data)), 'Rejected for password strength');
+
+  // ── 24. Account lockout after repeated wrong passwords ────────────
+  console.log('\nAccount Lockout:');
+  await request('POST', '/auth/register', {
+    firstName: 'Lock', lastName: 'Test', email: 'lockout@test.com', password: 'Lock@12345',
+  });
+  let last;
+  for (let i = 0; i < 5; i++) {
+    last = await request('POST', '/auth/login', { email: 'lockout@test.com', password: 'Wrong@12345' });
+  }
+  assert(last.status === 429, '5th wrong password locks the account (429)');
+  const lockedRight = await request('POST', '/auth/login', { email: 'lockout@test.com', password: 'Lock@12345' });
+  assert(lockedRight.status === 429, 'Correct password refused while locked');
+  assert(!lockedRight.data.data?.accessToken, 'No token issued while locked');
 
   console.log('\n══════════════════════════════════════');
   console.log('  ALL TESTS COMPLETE');
@@ -252,7 +281,7 @@ async function runTests() {
 // ── Run ─────────────────────────────────────────────────────────────
 async function main() {
   try {
-    await mongoose.connect(env.mongoUri);
+    await mongoose.connect(testMongoUri);
     server = app.listen(5051, async () => {
       console.log('Test server on port 5051');
       await runTests();

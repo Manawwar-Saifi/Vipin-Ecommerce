@@ -3,7 +3,10 @@
   "version": 2,
   "framework": null,
   "rewrites": [
-    { "source": "/api/v1/:path*", "destination": "/api/index" }
+    {
+      "source": "/api/v1/:path*",
+      "destination": "/api/index"
+    }
   ],
   "functions": {
     "api/index.js": {
@@ -21,6 +24,10 @@
     "api/cron/coupon-expiry.js": {
       "maxDuration": 60,
       "memory": 512
+    },
+    "api/cron/unpaid-order-expiry.js": {
+      "maxDuration": 60,
+      "memory": 512
     }
   },
   "crons": [
@@ -35,6 +42,10 @@
     {
       "path": "/api/cron/coupon-expiry",
       "schedule": "30 20 * * *"
+    },
+    {
+      "path": "/api/cron/unpaid-order-expiry",
+      "schedule": "*/15 * * * *"
     }
   ]
 }

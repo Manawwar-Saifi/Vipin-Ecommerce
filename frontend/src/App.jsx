@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'react-hot-toast';
@@ -7,61 +7,65 @@ import queryClient from './lib/queryClient';
 import useAuthStore from './store/authStore';
 import MainLayout from './layouts/MainLayout';
 import ProtectedRoute from './components/ProtectedRoute';
+import ErrorBoundary from './components/ErrorBoundary';
+import PageLoader from './components/PageLoader';
 
 // Auth pages
-import LoginPage from './modules/auth/pages/LoginPage';
-import RegisterPage from './modules/auth/pages/RegisterPage';
-import ForgotPasswordPage from './modules/auth/pages/ForgotPasswordPage';
-import ResetPasswordPage from './modules/auth/pages/ResetPasswordPage';
+const LoginPage = lazy(() => import('./modules/auth/pages/LoginPage'));
+const RegisterPage = lazy(() => import('./modules/auth/pages/RegisterPage'));
+const ForgotPasswordPage = lazy(() => import('./modules/auth/pages/ForgotPasswordPage'));
+const ResetPasswordPage = lazy(() => import('./modules/auth/pages/ResetPasswordPage'));
+const VerifyEmailPage = lazy(() => import('./modules/auth/pages/VerifyEmailPage'));
 
 // User pages
-import ProfilePage from './modules/user/pages/ProfilePage';
-import AddressesPage from './modules/user/pages/AddressesPage';
-import ChangePasswordPage from './modules/user/pages/ChangePasswordPage';
+const ProfilePage = lazy(() => import('./modules/user/pages/ProfilePage'));
+const AddressesPage = lazy(() => import('./modules/user/pages/AddressesPage'));
+const ChangePasswordPage = lazy(() => import('./modules/user/pages/ChangePasswordPage'));
 
 // Product pages
-import ProductListPage from './modules/product/pages/ProductListPage';
-import ProductDetailPage from './modules/product/pages/ProductDetailPage';
+const ProductListPage = lazy(() => import('./modules/product/pages/ProductListPage'));
+const ProductDetailPage = lazy(() => import('./modules/product/pages/ProductDetailPage'));
 
 // Cart page
-import CartPage from './modules/cart/pages/CartPage';
+const CartPage = lazy(() => import('./modules/cart/pages/CartPage'));
 
 // Storefront pages
-import HomePage from './modules/home/pages/HomePage';
-import WishlistPage from './modules/wishlist/pages/WishlistPage';
-import CheckoutPage from './modules/checkout/pages/CheckoutPage';
-import OrdersPage from './modules/order/pages/OrdersPage';
-import OrderDetailPage from './modules/order/pages/OrderDetailPage';
-import StaticPage from './modules/page/pages/StaticPage';
+const HomePage = lazy(() => import('./modules/home/pages/HomePage'));
+const WishlistPage = lazy(() => import('./modules/wishlist/pages/WishlistPage'));
+const CheckoutPage = lazy(() => import('./modules/checkout/pages/CheckoutPage'));
+const OrdersPage = lazy(() => import('./modules/order/pages/OrdersPage'));
+const OrderDetailPage = lazy(() => import('./modules/order/pages/OrderDetailPage'));
+const StaticPage = lazy(() => import('./modules/page/pages/StaticPage'));
 
 // Admin pages
 import AdminLayout from './layouts/AdminLayout';
-import DashboardPage from './modules/dashboard/pages/DashboardPage';
-import AdminProductsPage from './modules/admin/pages/AdminProductsPage';
-import AdminProductEditPage from './modules/admin/pages/AdminProductEditPage';
-import AdminIntegrationsPage from './modules/admin/pages/AdminIntegrationsPage';
+const DashboardPage = lazy(() => import('./modules/dashboard/pages/DashboardPage'));
+const AdminProductsPage = lazy(() => import('./modules/admin/pages/AdminProductsPage'));
+const AdminProductEditPage = lazy(() => import('./modules/admin/pages/AdminProductEditPage'));
+const AdminIntegrationsPage = lazy(() => import('./modules/admin/pages/AdminIntegrationsPage'));
 // Category pages unrouted for now (kept for future use) — re-enable together with the route below:
 // import CategoryPage from './modules/product/pages/CategoryPage';
-import ThankYouPage from './modules/order/pages/ThankYouPage';
-import AdminOrdersPage from './modules/admin/pages/AdminOrdersPage';
-import AdminOrderDetailPage from './modules/admin/pages/AdminOrderDetailPage';
-import AdminUsersPage from './modules/admin/pages/AdminUsersPage';
-import AdminAnalyticsPage from './modules/admin/pages/AdminAnalyticsPage';
-import AdminCouponsPage from './modules/admin/pages/AdminCouponsPage';
-import AdminCategoriesPage from './modules/admin/pages/AdminCategoriesPage';
-import AdminBannersPage from './modules/admin/pages/AdminBannersPage';
-import AdminPagesPage from './modules/admin/pages/AdminPagesPage';
-import AdminSettingsPage from './modules/admin/pages/AdminSettingsPage';
-import AdminBrandsPage from './modules/admin/pages/AdminBrandsPage';
-import AdminTagsPage from './modules/admin/pages/AdminTagsPage';
-import AdminCollectionsPage from './modules/admin/pages/AdminCollectionsPage';
-import AdminShippingPage from './modules/admin/pages/AdminShippingPage';
-import AdminTaxPage from './modules/admin/pages/AdminTaxPage';
-import AdminReviewsPage from './modules/admin/pages/AdminReviewsPage';
-import AdminReturnsPage from './modules/admin/pages/AdminReturnsPage';
-import AdminVendorsPage from './modules/admin/pages/AdminVendorsPage';
-import AdminActivityLogPage from './modules/admin/pages/AdminActivityLogPage';
-import AdminReportsPage from './modules/admin/pages/AdminReportsPage';
+const ThankYouPage = lazy(() => import('./modules/order/pages/ThankYouPage'));
+const AdminOrdersPage = lazy(() => import('./modules/admin/pages/AdminOrdersPage'));
+const AdminOrderDetailPage = lazy(() => import('./modules/admin/pages/AdminOrderDetailPage'));
+const AdminUsersPage = lazy(() => import('./modules/admin/pages/AdminUsersPage'));
+const AdminAnalyticsPage = lazy(() => import('./modules/admin/pages/AdminAnalyticsPage'));
+const AdminCouponsPage = lazy(() => import('./modules/admin/pages/AdminCouponsPage'));
+const AdminCategoriesPage = lazy(() => import('./modules/admin/pages/AdminCategoriesPage'));
+const AdminBannersPage = lazy(() => import('./modules/admin/pages/AdminBannersPage'));
+const AdminPagesPage = lazy(() => import('./modules/admin/pages/AdminPagesPage'));
+const AdminSettingsPage = lazy(() => import('./modules/admin/pages/AdminSettingsPage'));
+const AdminBrandsPage = lazy(() => import('./modules/admin/pages/AdminBrandsPage'));
+const AdminTagsPage = lazy(() => import('./modules/admin/pages/AdminTagsPage'));
+const AdminCollectionsPage = lazy(() => import('./modules/admin/pages/AdminCollectionsPage'));
+const AdminShippingPage = lazy(() => import('./modules/admin/pages/AdminShippingPage'));
+const AdminTaxPage = lazy(() => import('./modules/admin/pages/AdminTaxPage'));
+const AdminProfilePage = lazy(() => import('./modules/admin/pages/AdminProfilePage'));
+const AdminReviewsPage = lazy(() => import('./modules/admin/pages/AdminReviewsPage'));
+const AdminReturnsPage = lazy(() => import('./modules/admin/pages/AdminReturnsPage'));
+const AdminVendorsPage = lazy(() => import('./modules/admin/pages/AdminVendorsPage'));
+const AdminActivityLogPage = lazy(() => import('./modules/admin/pages/AdminActivityLogPage'));
+const AdminReportsPage = lazy(() => import('./modules/admin/pages/AdminReportsPage'));
 
 // ── Utility pages ───────────────────────────────────────────────────
 function NotFound() {
@@ -141,6 +145,8 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
+        <ErrorBoundary>
+        <Suspense fallback={<PageLoader fullScreen />}>
         <Routes>
           <Route element={<MainLayout />}>
             {/* Public */}
@@ -149,6 +155,7 @@ export default function App() {
             <Route path="/register" element={<RegisterPage />} />
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />
             <Route path="/reset-password/:token" element={<ResetPasswordPage />} />
+            <Route path="/verify-email/:token" element={<VerifyEmailPage />} />
             <Route path="/products" element={<ProductListPage />} />
             <Route path="/products/:slug" element={<ProductDetailPage />} />
             {/* Category pages removed from routing for now (home is the primary
@@ -200,6 +207,7 @@ export default function App() {
             <Route path="collections" element={<AdminCollectionsPage />} />
             <Route path="shipping" element={<AdminShippingPage />} />
             <Route path="tax" element={<AdminTaxPage />} />
+            <Route path="profile" element={<AdminProfilePage />} />
             <Route path="reviews" element={<AdminReviewsPage />} />
             <Route path="returns" element={<AdminReturnsPage />} />
             <Route path="vendors" element={<AdminVendorsPage />} />
@@ -207,6 +215,8 @@ export default function App() {
             <Route path="reports" element={<AdminReportsPage />} />
           </Route>
         </Routes>
+        </Suspense>
+        </ErrorBoundary>
       </BrowserRouter>
       <Toaster position="top-right" toastOptions={{
         duration: 3000,

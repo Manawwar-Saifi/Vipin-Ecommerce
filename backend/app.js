@@ -15,6 +15,9 @@ import routes from './src/routes.js';
 // ── Create Express app ──────────────────────────────────────────────
 const app = express();
 
+// Behind a proxy, use X-Forwarded-For for req.ip (rate limiting, logs)
+if (env.trustProxy > 0) app.set('trust proxy', env.trustProxy);
+
 // ── Security headers (Helmet) ───────────────────────────────────────
 app.use(
   helmet({
@@ -78,7 +81,7 @@ app.use(
         return callback(null, true);
       }
 
-      callback(new Error(`Origin ${origin} not allowed by CORS`));
+      callback(ApiError.forbidden(`Origin ${origin} not allowed by CORS`));
     },
     credentials: true, // allow cookies (refresh token)
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
@@ -111,7 +114,19 @@ const authLimiter = rateLimit({
   legacyHeaders: false,
   skipFailedRequests: false,
 });
-app.use('/api/v1/auth', authLimiter);
+// Only credential-guessing / email-sending endpoints get the strict limit.
+// /auth/me and /auth/refresh-token are called on every page load and must
+// not count against it.
+for (const path of [
+  '/api/v1/auth/login',
+  '/api/v1/auth/register',
+  '/api/v1/auth/forgot-password',
+  '/api/v1/auth/reset-password',
+  '/api/v1/auth/resend-verification',
+  '/api/v1/auth/change-password',
+]) {
+  app.use(path, authLimiter);
+}
 
 // ── General rate limiting ───────────────────────────────────────────
 const limiter = rateLimit({

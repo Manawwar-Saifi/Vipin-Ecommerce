@@ -1,4 +1,5 @@
 import env from '../config/env.js';
+import { captureException } from '../utils/monitor.js';
 
 /**
  * Global error handler — the SINGLE place that formats error responses.
@@ -45,7 +46,7 @@ const errorHandler = (err, req, res, next) => {
 
   // ── Mongoose: Duplicate key (unique fields like email) ────────────
   if (err.code === 11000) {
-    const field = Object.keys(err.keyValue)[0];
+    const field = Object.keys(err.keyValue || err.keyPattern || {})[0] || 'value';
     error.statusCode = 409;
     error.message = `${field} already exists`;
   }
@@ -84,6 +85,16 @@ const errorHandler = (err, req, res, next) => {
   if (env.isDev) {
     console.error('─── ERROR ───');
     console.error(err);
+  }
+
+  // ── Report unexpected (5xx) errors to monitoring (Sentry if SENTRY_DSN set)
+  if (error.statusCode >= 500) {
+    captureException(err, { method: req.method, path: req.originalUrl });
+  }
+
+  // Never leak internal error details to clients in production
+  if (error.statusCode >= 500 && env.isProd) {
+    error.message = 'Internal server error';
   }
 
   // ── Send response ─────────────────────────────────────────────────

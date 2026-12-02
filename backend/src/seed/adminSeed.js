@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import mongoose from 'mongoose';
 import argon2 from 'argon2';
 import env from '../config/env.js';
@@ -35,11 +36,14 @@ import { ROLES, ALL_PERMISSIONS } from '../constants/index.js';
  */
 
 // ── Seed configuration ──────────────────────────────────────────────
+// Credentials come from the environment. If no password is given, a strong
+// random one is generated and printed ONCE — there is no shared default.
+const generatedPassword = `Aa1!${crypto.randomBytes(12).toString('base64url')}`;
 const ADMIN_CONFIG = {
   firstName: 'Super',
   lastName: 'Admin',
-  email: 'admin@budswiser.com',
-  password: 'Admin@123456',     // Change this after first login!
+  email: process.env.SEED_ADMIN_EMAIL || 'admin@budswiser.com',
+  password: process.env.SEED_ADMIN_PASSWORD || generatedPassword,
   phone: '+91-0000000000',
 };
 
@@ -128,7 +132,11 @@ async function seedAdmin() {
     console.log('');
     console.log('  ┌──────────────────────────────────────────┐');
     console.log(`  │  Email:    ${admin.email}       │`);
-    console.log(`  │  Password: ${ADMIN_CONFIG.password}              │`);
+    console.log(
+      process.env.SEED_ADMIN_PASSWORD
+        ? '  │  Password: (from SEED_ADMIN_PASSWORD)          │'
+        : `  │  Password: ${ADMIN_CONFIG.password}  (generated — save it now) │`
+    );
     console.log(`  │  Role:     ${admin.role}                  │`);
     console.log('  └──────────────────────────────────────────┘');
     console.log('');

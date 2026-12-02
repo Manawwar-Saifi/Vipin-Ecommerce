@@ -7,13 +7,14 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
 import mongoose from 'mongoose';
 import env from '../config/env.js';
-import connectDB from '../config/db.js';
+import testMongoUri from './testDb.js';
 import Settings from '../modules/settings/settings.model.js';
 import Order from '../modules/order/order.model.js';
 import { placeOrder } from '../modules/order/order.service.js';
 import { createCODAdvanceIntent, confirmCODAdvance } from '../modules/payment/payment.service.js';
 import * as cartRepo from '../modules/cart/cart.repository.js';
 import User from '../modules/auth/auth.model.js';
+import Product from '../modules/product/product.model.js';
 
 let testUser;
 let dbAvailable = false;
@@ -21,7 +22,7 @@ let dbAvailable = false;
 describe('COD Advance Payment', () => {
   beforeEach(async () => {
     try {
-      await connectDB();
+      await mongoose.connect(testMongoUri);
       dbAvailable = true;
     } catch (err) {
       dbAvailable = false;
@@ -42,10 +43,18 @@ describe('COD Advance Payment', () => {
         isActive: true,
       });
 
+      // A real, purchasable product — placeOrder re-validates every cart line
+      const product = await Product.create({
+        name: `COD Test Product ${Date.now()}`,
+        regularPrice: 100,
+        stock: 10,
+        status: 'active',
+      });
+
       // Create a cart for the user
       const cart = await cartRepo.findOrCreate(testUser._id);
       cart.items.push({
-        product: new mongoose.Types.ObjectId(),
+        product: product._id,
         quantity: 1,
         price: 100,
       });

@@ -3,6 +3,8 @@ import Cart from '../modules/cart/cart.model.js';
 import Product from '../modules/product/product.model.js';
 import Coupon from '../modules/coupon/coupon.model.js';
 import User from '../modules/auth/auth.model.js';
+import Order from '../modules/order/order.model.js';
+import { cancelOrder } from '../modules/order/order.service.js';
 import { sendAbandonedCartEmail } from './email.js';
 import { STOCK } from '../constants/index.js';
 
@@ -102,6 +104,43 @@ async function runCouponExpiryJob() {
   }
 }
 
+// ── Job 4: Expire unpaid orders ─────────────────────────────────────
+// Runs every 15 minutes. Online-payment orders that were never paid (and COD
+// orders whose required advance was never paid) hold reserved stock. After
+// UNPAID_ORDER_EXPIRY_MINUTES (default 120) they are cancelled by the system,
+// which releases their stock and coupon use.
+async function runUnpaidOrderExpiryJob() {
+  try {
+    const minutes = Number(process.env.UNPAID_ORDER_EXPIRY_MINUTES) || 120;
+    const cutoff = new Date(Date.now() - minutes * 60 * 1000);
+
+    const orders = await Order.find({
+      orderStatus: 'pending',
+      createdAt: { $lt: cutoff },
+      $or: [
+        { paymentMethod: { $ne: 'cod' }, paymentStatus: 'pending' },
+        { paymentMethod: 'cod', 'codAdvance.amount': { $gt: 0 }, 'codAdvance.paid': false },
+      ],
+    }).select('_id orderNumber');
+
+    if (orders.length === 0) return;
+    // eslint-disable-next-line no-console
+    console.log(`[cron] unpaid-order-expiry: cancelling ${orders.length} unpaid order(s)`);
+
+    for (const o of orders) {
+      try {
+        await cancelOrder(o._id, `Payment not completed within ${minutes} minutes`, 'system', null);
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.error(`[cron] unpaid-order-expiry failed for ${o.orderNumber}:`, err.message);
+      }
+    }
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error('[cron] unpaid-order-expiry job error:', err.message);
+  }
+}
+
 /**
  * Register all jobs and start the scheduler. Call from server.js AFTER
  * mongoose.connect so the jobs can safely query the DB on first tick.
@@ -118,6 +157,10 @@ export function startCronJobs() {
   // Coupon expiry — daily at 2:00 AM
   tasks.push(
     cron.schedule('0 2 * * *', runCouponExpiryJob, { scheduled: true, timezone: 'Asia/Kolkata' })
+  );
+  // Unpaid order expiry — every 15 minutes
+  tasks.push(
+    cron.schedule('*/15 * * * *', runUnpaidOrderExpiryJob, { scheduled: true, timezone: 'Asia/Kolkata' })
   );
 
   // eslint-disable-next-line no-console
@@ -140,4 +183,5 @@ export const jobs = {
   abandonedCart: runAbandonedCartJob,
   lowStock: runLowStockJob,
   couponExpiry: runCouponExpiryJob,
+  unpaidOrderExpiry: runUnpaidOrderExpiryJob,
 };

@@ -262,7 +262,8 @@ export default function AdminUsersPage() {
           </Box>
           <TextField fullWidth label="Email" type="email" sx={{ mt: 2 }}
             value={newStaff.email} onChange={(e) => setNewStaff({ ...newStaff, email: e.target.value })} />
-          <TextField fullWidth label="Password" type="password" sx={{ mt: 2 }}
+          <TextField fullWidth label="Password" type="password" sx={{ mt: 2 }} autoComplete="new-password"
+            helperText="At least 12 characters with upper & lower case letters, a number and a symbol"
             value={newStaff.password} onChange={(e) => setNewStaff({ ...newStaff, password: e.target.value })} />
           <FormControl fullWidth sx={{ mt: 2 }}>
             <InputLabel>Role</InputLabel>

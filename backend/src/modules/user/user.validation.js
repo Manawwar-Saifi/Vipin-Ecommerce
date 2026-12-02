@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { ROLES, ADDRESS_TYPE, ALL_PERMISSIONS } from '../../constants/index.js';
 
+// Staff/admin accounts control the whole store — require a strong password
+const STAFF_PASSWORD_RULE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{12,128}$/;
+const STAFF_PASSWORD_MESSAGE =
+  'Staff passwords need at least 12 characters, with upper & lower case letters, a number and a symbol';
+
 /**
  * Zod validation schemas for user endpoints.
  *
@@ -86,9 +91,7 @@ export const createStaffSchema = z.object({
     email: z.string({ required_error: 'Email is required' }).email().toLowerCase().trim(),
     password: z
       .string({ required_error: 'Password is required' })
-      .min(8)
-      .max(128)
-      .regex(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/, 'Weak password'),
+      .regex(STAFF_PASSWORD_RULE, STAFF_PASSWORD_MESSAGE),
     role: z.enum(staffRoles, { required_error: 'Role must be sub_admin or editor' }),
     permissions: z
       .array(z.enum(ALL_PERMISSIONS))
@@ -126,9 +129,7 @@ export const createAdminSchema = z.object({
     email: z.string({ required_error: 'Email is required' }).email().toLowerCase().trim(),
     password: z
       .string({ required_error: 'Password is required' })
-      .min(8)
-      .max(128)
-      .regex(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/, 'Weak password'),
+      .regex(STAFF_PASSWORD_RULE, STAFF_PASSWORD_MESSAGE),
   }),
 });
 

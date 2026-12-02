@@ -104,8 +104,16 @@ const env = {
   // Rate Limiting
   rateLimit: {
     windowMs: parseInt(optional('RATE_LIMIT_WINDOW_MS', '900000'), 10), // 15 min
-    max: parseInt(optional('RATE_LIMIT_MAX', '100'), 10),
+    max: parseInt(optional('RATE_LIMIT_MAX', '1000'), 10),
   },
+
+  // Number of reverse proxies in front of the app (Vercel/Nginx/Cloudflare).
+  // Needed so rate limits key on the real client IP, not the proxy's.
+  // Default: 1 in production, 0 (off) elsewhere.
+  trustProxy: parseInt(
+    optional('TRUST_PROXY', optional('NODE_ENV', 'development') === 'production' ? '1' : '0'),
+    10
+  ),
 
   // Auth-specific rate limiting (stricter)
   authRateLimit: {

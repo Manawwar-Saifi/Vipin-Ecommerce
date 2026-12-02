@@ -47,10 +47,12 @@ import orderRoutes from './modules/order/order.routes.js';
 import paymentRoutes from './modules/payment/payment.routes.js';
 import couponRoutes from './modules/coupon/coupon.routes.js';
 import shippingRoutes from './modules/shipping/shipping.routes.js';
+import taxRoutes from './modules/tax/tax.routes.js';
 router.use('/orders', orderRoutes);
 router.use('/payments', paymentRoutes);
 router.use('/coupons', couponRoutes);
 router.use('/shipping', shippingRoutes);
+router.use('/tax', taxRoutes);
 
 // ── Reviews ─────────────────────────────────────────────────────────
 import reviewRoutes from './modules/review/review.routes.js';

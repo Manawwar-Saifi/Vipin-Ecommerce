@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import ApiError from '../utils/ApiError.js';
 import env from '../config/env.js';
@@ -75,7 +76,10 @@ export function csrf(req, res, next) {
 
   // Verify CSRF token matches the claim in the access token
   const csrfHeader = req.headers['x-csrf-token'];
-  if (!csrfHeader || csrfHeader !== decoded.csrf) {
+  const a = Buffer.from(String(csrfHeader || ''));
+  const b = Buffer.from(String(decoded.csrf || ''));
+  // Constant-time compare (length check first — timingSafeEqual needs equal lengths)
+  if (!csrfHeader || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
     throw ApiError.forbidden('CSRF token mismatch');
   }
 

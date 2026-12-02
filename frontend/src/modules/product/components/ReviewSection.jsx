@@ -24,7 +24,7 @@ export default function ReviewSection({ productId, ratings }) {
   const { data, isLoading } = useProductReviews(productId, { sort: '-createdAt', limit: 10 });
   const createReview = useCreateReview();
   const markHelpful = useMarkHelpful();
-  const { isAuthenticated, user } = useAuthStore();
+  const { isAuthenticated } = useAuthStore();
 
   const [showForm, setShowForm] = useState(false);
   const [rating, setRating] = useState(0);

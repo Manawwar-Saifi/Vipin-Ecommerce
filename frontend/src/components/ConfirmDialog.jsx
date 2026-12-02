@@ -51,7 +51,10 @@ export default function ConfirmDialog({
         {title}
       </DialogTitle>
       <DialogContent>
-        <DialogContentText sx={{ fontSize: '13px', color: '#5b6270' }}>
+        <DialogContentText
+          component={typeof message === 'string' ? 'p' : 'div'} // rich content can't live in a <p>
+          sx={{ fontSize: '13px', color: '#5b6270' }}
+        >
           {message}
         </DialogContentText>
       </DialogContent>

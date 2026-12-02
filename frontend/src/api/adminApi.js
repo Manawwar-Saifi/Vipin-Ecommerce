@@ -69,13 +69,14 @@ export const updateTagApi = (id, data) => api.put(`/tags/${id}`, data);
 export const deleteTagApi = (id) => api.delete(`/tags/${id}`);
 
 // ── Collections ─────────────────────────────────────────────────────
-export const getCollectionsApi = (params) => api.get('/collections', { params });
+// Admin list (includes inactive) lives at /all
+export const getCollectionsApi = (params) => api.get('/collections/all', { params });
 export const createCollectionApi = (data) => api.post('/collections', data);
 export const updateCollectionApi = (id, data) => api.put(`/collections/${id}`, data);
 export const deleteCollectionApi = (id) => api.delete(`/collections/${id}`);
 
 // ── Shipping ─────────────────────────────────────────────────────────
-export const getShippingMethodsAdminApi = (params) => api.get('/shipping', { params });
+export const getShippingMethodsAdminApi = (params) => api.get('/shipping/all', { params });
 export const createShippingMethodApi = (data) => api.post('/shipping', data);
 export const updateShippingMethodApi = (id, data) => api.put(`/shipping/${id}`, data);
 export const deleteShippingMethodApi = (id) => api.delete(`/shipping/${id}`);
@@ -87,9 +88,9 @@ export const updateTaxRateApi = (id, data) => api.put(`/tax/${id}`, data);
 export const deleteTaxRateApi = (id) => api.delete(`/tax/${id}`);
 
 // ── Reviews (moderation) ─────────────────────────────────────────────
-export const getAdminReviewsApi = (params) => api.get('/reviews', { params });
+export const getAdminReviewsApi = (params) => api.get('/reviews/admin/all', { params });
 export const moderateReviewApi = (id, data) => api.put(`/reviews/${id}/moderate`, data);
-export const deleteReviewApi = (id) => api.delete(`/reviews/${id}`);
+export const deleteReviewApi = (id) => api.delete(`/reviews/${id}/admin`);
 
 // ── Returns ──────────────────────────────────────────────────────────
 export const getAdminReturnsApi = (params) => api.get('/returns', { params });
@@ -97,11 +98,12 @@ export const updateReturnStatusApi = (id, data) => api.put(`/returns/${id}/statu
 
 // ── Vendors ──────────────────────────────────────────────────────────
 export const getAdminVendorsApi = (params) => api.get('/vendors', { params });
-export const approveVendorApi = (id) => api.put(`/vendors/${id}/approve`);
-export const rejectVendorApi = (id, data) => api.put(`/vendors/${id}/reject`, data);
+// Backend: PUT /vendors/:id { status } (reason is not stored by the API)
+export const approveVendorApi = (id) => api.put(`/vendors/${id}`, { status: 'approved' });
+export const rejectVendorApi = (id) => api.put(`/vendors/${id}`, { status: 'rejected' });
 
 // ── Activity Log ──────────────────────────────────────────────────────
-export const getActivityLogsApi = (params) => api.get('/activity-logs', { params });
+export const getActivityLogsApi = (params) => api.get('/activity-log', { params });
 
 // ── Reports & CSV Exports ─────────────────────────────────────────────
 export const generateReportApi = (payload) => api.post('/reports/generate', payload);

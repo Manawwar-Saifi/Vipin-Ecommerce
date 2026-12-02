@@ -1,23 +1,16 @@
-import { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { getPageBySlugApi } from '../../../api/pageApi';
 
-const fmt = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
-
 export default function StaticPage() {
   const { slug } = useParams();
-  const [page, setPage] = useState(null);
 
-  const { data, isLoading } = useQuery({
+  const { data: page, isLoading } = useQuery({
     queryKey: ['page', slug],
     queryFn: () => getPageBySlugApi(slug).then((r) => r.data.data),
     enabled: !!slug,
+    retry: false,
   });
-
-  useEffect(() => {
-    if (data) setPage(data);
-  }, [data]);
 
   if (isLoading) {
     return (

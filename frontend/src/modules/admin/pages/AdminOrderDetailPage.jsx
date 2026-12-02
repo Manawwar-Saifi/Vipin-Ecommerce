@@ -2,7 +2,7 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Box, Paper, Typography, Button, Chip, Divider, IconButton,
-  Avatar, Select, MenuItem, FormControl,
+  Avatar, Select, MenuItem, FormControl, TextField,
 } from '@mui/material';
 import {
   ArrowBack as BackIcon,
@@ -83,6 +83,7 @@ export default function AdminOrderDetailPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [pendingStatus, setPendingStatus] = useState(null);
+  const [tracking, setTracking] = useState({ trackingNumber: '', trackingUrl: '' });
 
   const { data: order, isLoading } = useQuery({
     queryKey: ['admin', 'order', id],
@@ -90,12 +91,20 @@ export default function AdminOrderDetailPage() {
   });
 
   const updateStatus = useMutation({
-    mutationFn: ({ status }) => adminApi.updateOrderStatusApi(id, { status }),
+    // Cancelling goes through the same endpoint; the backend runs the full
+    // cancel flow (stock + coupon release, refund flag).
+    mutationFn: ({ status, trackingNumber, trackingUrl }) =>
+      adminApi.updateOrderStatusApi(id, {
+        status,
+        ...(trackingNumber && { trackingNumber: trackingNumber.trim() }),
+        ...(trackingUrl && { trackingUrl: trackingUrl.trim() }),
+      }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['admin', 'order', id] });
       qc.invalidateQueries({ queryKey: ['admin', 'orders'] });
       toast.success('Status updated');
       setPendingStatus(null);
+      setTracking({ trackingNumber: '', trackingUrl: '' });
     },
     onError: (err) => toast.error(err.response?.data?.message || 'Failed'),
   });
@@ -367,12 +376,26 @@ export default function AdminOrderDetailPage() {
         message={
           pendingStatus === 'cancelled'
             ? `Order ${order.orderNumber} will be cancelled and stock will be restored. This cannot be undone.`
-            : `Mark order ${order.orderNumber} as ${pendingStatus?.replace('_', ' ')}?`
+            : pendingStatus === 'shipped'
+              ? (
+                <Box>
+                  <Typography sx={{ fontSize: '13px', mb: 2 }}>
+                    Mark order {order.orderNumber} as shipped? The customer is emailed the tracking details.
+                  </Typography>
+                  <TextField fullWidth size="small" label="Tracking number" sx={{ mb: 1.5 }}
+                    value={tracking.trackingNumber}
+                    onChange={(e) => setTracking((t) => ({ ...t, trackingNumber: e.target.value }))} />
+                  <TextField fullWidth size="small" label="Tracking URL (optional)"
+                    value={tracking.trackingUrl}
+                    onChange={(e) => setTracking((t) => ({ ...t, trackingUrl: e.target.value }))} />
+                </Box>
+              )
+              : `Mark order ${order.orderNumber} as ${pendingStatus?.replace('_', ' ')}?`
         }
         confirmLabel={pendingStatus === 'cancelled' ? 'Cancel order' : 'Update'}
         destructive={pendingStatus === 'cancelled'}
         loading={updateStatus.isPending}
-        onConfirm={() => updateStatus.mutate({ status: pendingStatus })}
+        onConfirm={() => updateStatus.mutate({ status: pendingStatus, ...tracking })}
         onClose={() => setPendingStatus(null)}
       />
     </Box>

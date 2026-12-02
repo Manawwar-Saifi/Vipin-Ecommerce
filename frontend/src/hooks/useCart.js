@@ -54,7 +54,9 @@ export function useAddToCart() {
   if (isAuthenticated) return serverMutation;
 
   const guestAdd = (vars = {}) => {
-    const { product, variantId = null, quantity = 1 } = vars;
+    // Accept both caller shapes: `{ product, variantId }` and `{ product, variant }`
+    const { product, quantity = 1 } = vars;
+    const variantId = vars.variantId ?? vars.variant ?? null;
     if (!product?._id) {
       toast.error('Failed to add');
       return;

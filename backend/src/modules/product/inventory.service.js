@@ -44,45 +44,54 @@ export const reserveStock = async (productId, variantId, quantity, session = nul
 
   if (!product.trackInventory) return;
 
-  if (variantId) {
-    const variant = product.variants.id(variantId);
-    if (!variant) throw ApiError.notFound('Variant not found');
+  const variant = variantId ? product.variants.id(variantId) : null;
+  if (variantId && !variant) throw ApiError.notFound('Variant not found');
 
-    if (variant.stock < quantity && !product.allowBackorder) {
-      throw ApiError.badRequest(`Insufficient stock for variant "${variant.name}". Available: ${variant.stock}`);
-    }
-
-    variant.stock = Math.max(0, variant.stock - quantity);
-  } else {
-    if (product.stock < quantity && !product.allowBackorder) {
-      throw ApiError.badRequest(`Insufficient stock for "${product.name}". Available: ${product.stock}`);
-    }
-
-    product.stock = Math.max(0, product.stock - quantity);
+  // Backorders allowed: overselling is acceptable by definition, floor at 0
+  if (product.allowBackorder) {
+    if (variant) variant.stock = Math.max(0, variant.stock - quantity);
+    else product.stock = Math.max(0, product.stock - quantity);
+    await product.save({ session });
+    return;
   }
 
-  await product.save({ session });
+  // Atomic conditional decrement — only succeeds if enough stock remains at
+  // write time, so two concurrent checkouts can't both take the last unit.
+  const filter = variant
+    ? { _id: productId, variants: { $elemMatch: { _id: variantId, stock: { $gte: quantity } } } }
+    : { _id: productId, stock: { $gte: quantity } };
+  const update = variant
+    ? { $inc: { 'variants.$.stock': -quantity } }
+    : { $inc: { stock: -quantity } };
+
+  const result = await Product.updateOne(filter, update, { session });
+  if (result.modifiedCount === 0) {
+    const fresh = await Product.findById(productId).session(session);
+    const available = variant
+      ? fresh?.variants.id(variantId)?.stock ?? 0
+      : fresh?.stock ?? 0;
+    const label = variant ? `variant "${variant.name}"` : `"${product.name}"`;
+    throw ApiError.badRequest(`Insufficient stock for ${label}. Available: ${available}`);
+  }
 };
 
 /**
  * Release stock (increment) when order is cancelled.
+ * Atomic $inc so it can't overwrite a concurrent reservation.
  */
 export const releaseStock = async (productId, variantId, quantity, session = null) => {
-  const product = await Product.findById(productId).session(session);
-  if (!product) return;
-
-  if (!product.trackInventory) return;
+  const product = await Product.findById(productId).select('trackInventory').session(session);
+  if (!product || !product.trackInventory) return;
 
   if (variantId) {
-    const variant = product.variants.id(variantId);
-    if (variant) {
-      variant.stock += quantity;
-    }
+    await Product.updateOne(
+      { _id: productId, 'variants._id': variantId },
+      { $inc: { 'variants.$.stock': quantity } },
+      { session }
+    );
   } else {
-    product.stock += quantity;
+    await Product.updateOne({ _id: productId }, { $inc: { stock: quantity } }, { session });
   }
-
-  await product.save({ session });
 };
 
 /**

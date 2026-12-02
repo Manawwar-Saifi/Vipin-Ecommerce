@@ -5,7 +5,6 @@ import {
   HiUser, HiMail, HiPhone, HiLockClosed,
 } from 'react-icons/hi';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { loadStripe } from '@stripe/stripe-js';
 import { useCart } from '../../../hooks/useCart';
 import { useAddresses } from '../../../hooks/useUser';
 import { usePlaceOrder } from '../../../hooks/useOrders';
@@ -18,20 +17,21 @@ import {
   confirmCODAdvanceApi,
 } from '../../../api/paymentApi';
 import { mergeCartApi } from '../../../api/cartApi';
-import api from '../../../api/axios';
+import { openRazorpay } from '../../../lib/razorpay';
 import Button from '../../../components/Button';
 import useAuthStore from '../../../store/authStore';
 import useGuestCartStore from '../../../store/guestCartStore';
 import toast from 'react-hot-toast';
 
-const STRIPE_PUBLISHABLE_KEY = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY || '';
-let stripePromise = null;
-const getStripe = () => {
-  if (!stripePromise && STRIPE_PUBLISHABLE_KEY) {
-    stripePromise = loadStripe(STRIPE_PUBLISHABLE_KEY);
-  }
-  return stripePromise;
-};
+// Payment methods offered at checkout. (Stripe is supported by the backend but
+// not offered: its card form was never built, so it could not complete.)
+const PAYMENT_METHODS = [
+  { id: 'cod', label: 'Cash on Delivery', desc: 'Pay with cash when your order arrives' },
+  { id: 'razorpay', label: 'Razorpay', desc: 'UPI, Cards, Net Banking, Wallets' },
+];
+
+// Must match the backend register schema
+const PASSWORD_RULE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,128}$/;
 
 const AUTH_STEPS = ['Address', 'Shipping & Payment', 'Review'];
 const GUEST_STEPS = ['Your Info', 'Shipping & Payment', 'Review'];
@@ -53,7 +53,16 @@ export default function CheckoutPage() {
   const placeOrder = usePlaceOrder();
   const [payProcessing, setPayProcessing] = useState(false);
 
-  const STEPS = isAuthenticated ? AUTH_STEPS : GUEST_STEPS;
+  // Decided once, when the page opens. A guest becomes logged in mid-checkout
+  // (we create their account when they place the order) — the page must stay
+  // in the guest flow so their typed address isn't lost on a retry.
+  const [isGuestFlow] = useState(() => !isAuthenticated);
+
+  // An order that was created but not yet paid (payment dismissed/failed).
+  // Retrying pays THIS order instead of creating a duplicate.
+  const [pendingOrder, setPendingOrder] = useState(null);
+
+  const STEPS = isGuestFlow ? GUEST_STEPS : AUTH_STEPS;
 
   const [step, setStep] = useState(0);
   const [selectedAddress, setSelectedAddress] = useState(null);
@@ -71,21 +80,23 @@ export default function CheckoutPage() {
     addressLine1: '', addressLine2: '', city: '', state: '', postalCode: '', country: 'India',
   });
   const [guestErrors, setGuestErrors] = useState({});
-  const [guestSubmitting, setGuestSubmitting] = useState(false);
 
   const items = cart?.items || [];
   const subtotal = cart?.totalPrice || 0;
   const discount = couponResult?.discountAmount || 0;
 
-  // Auto-select default address (authenticated only)
-  if (isAuthenticated && !selectedAddress && addresses.length > 0) {
-    const def = addresses.find((a) => a.isDefault) || addresses[0];
-    setSelectedAddress(def);
-  }
+  // Default address for logged-in customers (derived — no setState in render)
+  const activeAddress =
+    selectedAddress || addresses.find((a) => a.isDefault) || addresses[0] || null;
 
   // ── Coupon ────────────────────────────────────────────────────────────────
   const handleApplyCoupon = async () => {
     if (!couponCode.trim()) return;
+    if (!isAuthenticated) {
+      // Coupons are checked against the customer's account (per-user limits)
+      toast('Sign in to apply a coupon — or continue and your account is created when you order.');
+      return;
+    }
     setCouponLoading(true);
     try {
       const { data } = await validateCouponApi(couponCode);
@@ -107,16 +118,16 @@ export default function CheckoutPage() {
 
   // ── Payment helpers ────────────────────────────────────────────────────────
   const getShippingAddr = () =>
-    isAuthenticated
+    !isGuestFlow
       ? {
-          fullName: selectedAddress.fullName,
-          phone: selectedAddress.phone,
-          addressLine1: selectedAddress.addressLine1,
-          addressLine2: selectedAddress.addressLine2 || '',
-          city: selectedAddress.city,
-          state: selectedAddress.state,
-          postalCode: selectedAddress.postalCode,
-          country: selectedAddress.country,
+          fullName: activeAddress.fullName,
+          phone: activeAddress.phone,
+          addressLine1: activeAddress.addressLine1,
+          addressLine2: activeAddress.addressLine2 || '',
+          city: activeAddress.city,
+          state: activeAddress.state,
+          postalCode: activeAddress.postalCode,
+          country: activeAddress.country,
         }
       : {
           fullName: `${guestInfo.firstName} ${guestInfo.lastName}`.trim(),
@@ -129,82 +140,58 @@ export default function CheckoutPage() {
           country: guestInfo.country,
         };
 
-  const payWithRazorpay = (order, intent) =>
-    new Promise((resolve, reject) => {
-      if (typeof window.Razorpay === 'undefined') {
-        return reject(new Error('Razorpay SDK failed to load'));
-      }
-      const addr = getShippingAddr();
-      const rzp = new window.Razorpay({
-        key: intent.keyId,
-        amount: intent.amount,
-        currency: intent.currency,
-        order_id: intent.rzpOrderId,
-        name: 'BudsWiser',
-        description: `Order ${intent.orderNumber}`,
-        prefill: { name: addr.fullName, contact: addr.phone },
-        theme: { color: '#1e88ff' },
-        handler: async (response) => {
-          try {
-            await confirmPaymentApi({
-              orderId: order._id,
-              method: 'razorpay',
-              razorpayOrderId: response.razorpay_order_id,
-              razorpayPaymentId: response.razorpay_payment_id,
-              razorpaySignature: response.razorpay_signature,
-            });
-            resolve();
-          } catch (err) { reject(err); }
-        },
-        modal: { ondismiss: () => reject(new Error('Payment cancelled')) },
-      });
-      rzp.open();
-    });
+  const prefillOf = (order) => ({
+    name: order.shippingAddress?.fullName,
+    contact: order.shippingAddress?.phone,
+  });
 
-  const payWithStripe = async (order, intent) => {
-    const stripe = await getStripe();
-    if (!stripe) throw new Error('Stripe is not configured');
-    const { error, paymentIntent } = await stripe.confirmPayment({
-      clientSecret: intent.clientSecret,
-      confirmParams: { return_url: `${window.location.origin}/orders/${order.orderNumber}` },
-      redirect: 'if_required',
+  const payWithRazorpay = async (order) => {
+    const intent = (await createPaymentIntentApi(order._id)).data.data;
+    await openRazorpay(intent, {
+      description: `Order ${order.orderNumber}`,
+      prefill: prefillOf(order),
+      onPaid: (response) =>
+        confirmPaymentApi({
+          orderId: order._id,
+          method: 'razorpay',
+          razorpayOrderId: response.razorpay_order_id,
+          razorpayPaymentId: response.razorpay_payment_id,
+          razorpaySignature: response.razorpay_signature,
+        }),
     });
-    if (error) throw new Error(error.message || 'Stripe payment failed');
-    if (paymentIntent?.status !== 'succeeded') throw new Error('Payment not completed');
-    await confirmPaymentApi({ orderId: order._id, method: 'stripe', stripeIntentId: paymentIntent.id });
   };
 
   // ── Razorpay for COD Advance (advance amount only) ─────────────────
-  const payWithRazorpayAdvance = (order, intent) =>
-    new Promise((resolve, reject) => {
-      if (typeof window.Razorpay === 'undefined') {
-        return reject(new Error('Razorpay SDK failed to load'));
-      }
-      const addr = getShippingAddr();
-      const rzp = new window.Razorpay({
-        key: intent.keyId,
-        amount: intent.amount,
-        currency: intent.currency,
-        order_id: intent.rzpOrderId,
-        name: 'BudsWiser',
-        description: `COD Advance — Order ${intent.orderNumber}`,
-        prefill: { name: addr.fullName, contact: addr.phone },
-        theme: { color: '#1e88ff' },
-        handler: async (response) => {
-          try {
-            await confirmCODAdvanceApi({
-              orderId: order._id,
-              razorpayOrderId: response.razorpay_order_id,
-              razorpayPaymentId: response.razorpay_payment_id,
-              razorpaySignature: response.razorpay_signature,
-            });
-            resolve();
-          } catch (err) { reject(err); }
-        },
-        modal: { ondismiss: () => reject(new Error('Advance payment cancelled')) },
-      });
-      rzp.open();
+  const payCodAdvance = async (order) => {
+    const intent = (await createCODAdvanceIntentApi(order._id)).data.data;
+    await openRazorpay(intent, {
+      description: `COD Advance — Order ${order.orderNumber}`,
+      prefill: prefillOf(order),
+      onPaid: (response) =>
+        confirmCODAdvanceApi({
+          orderId: order._id,
+          razorpayOrderId: response.razorpay_order_id,
+          razorpayPaymentId: response.razorpay_payment_id,
+          razorpaySignature: response.razorpay_signature,
+        }),
     });
+  };
+
+  /** Collect payment for an already-created order. */
+  const collectPayment = async (order) => {
+    if (order.paymentMethod === 'cod') {
+      const needsAdvance = (order.codAdvance?.amount || 0) > 0 && !order.codAdvance?.paid;
+      if (needsAdvance) {
+        await payCodAdvance(order);
+        toast.success('Advance paid. The balance is due on delivery.');
+      } else {
+        toast.success('Order placed!');
+      }
+      return;
+    }
+    await payWithRazorpay(order);
+    toast.success('Payment successful');
+  };
 
   // ── Guest step 0 validation + register ───────────────────────────────────
   const validateGuestInfo = () => {
@@ -213,7 +200,9 @@ export default function CheckoutPage() {
     if (!guestInfo.lastName.trim()) errs.lastName = 'Required';
     if (!guestInfo.email.trim() || !/\S+@\S+\.\S+/.test(guestInfo.email)) errs.email = 'Valid email required';
     if (!guestInfo.phone.trim() || !/^\d{10}$/.test(guestInfo.phone.replace(/\s/g, ''))) errs.phone = '10-digit phone required';
-    if (!guestInfo.password || guestInfo.password.length < 8) errs.password = 'Minimum 8 characters';
+    if (!PASSWORD_RULE.test(guestInfo.password || '')) {
+      errs.password = 'At least 8 characters, with an uppercase letter, a lowercase letter and a number';
+    }
     if (guestInfo.password !== guestInfo.confirmPassword) errs.confirmPassword = 'Passwords do not match';
     if (!guestInfo.addressLine1.trim()) errs.addressLine1 = 'Required';
     if (!guestInfo.city.trim()) errs.city = 'Required';
@@ -232,70 +221,87 @@ export default function CheckoutPage() {
   // ── Place order (handles both auth and guest) ─────────────────────────────
   const handlePlaceOrder = async () => {
     setPayProcessing(true);
+    let order = pendingOrder;
     try {
-      // Guest: register account → auto-login (authStore.register sets token) → merge cart
-      if (!isAuthenticated) {
-        await authRegister({
-          firstName: guestInfo.firstName,
-          lastName: guestInfo.lastName,
-          email: guestInfo.email,
-          password: guestInfo.password,
-          phone: guestInfo.phone,
+      if (!order) {
+        if (isGuestFlow) {
+          // Guest: create the account (auto-login) — only once, even on retry
+          if (!isAuthenticated) {
+            await authRegister({
+              firstName: guestInfo.firstName,
+              lastName: guestInfo.lastName,
+              email: guestInfo.email,
+              password: guestInfo.password,
+              phone: guestInfo.phone,
+            });
+          }
+
+          // Merge any guest items not already merged by register() — read the
+          // store's live state (the render-time snapshot may be stale)
+          // Backend contract: { product, variant, quantity }
+          const mergeItems = useGuestCartStore.getState().items.map((i) => ({
+            product: i.product._id,
+            variant: i.variantId || null,
+            quantity: i.quantity,
+          }));
+          if (mergeItems.length > 0) {
+            await mergeCartApi(mergeItems);
+            guestCart.clearCart();
+            qc.invalidateQueries({ queryKey: ['cart'] });
+          }
+        } else if (!activeAddress) {
+          toast.error('Select an address');
+          return;
+        }
+
+        const res = await placeOrder.mutateAsync({
+          shippingAddress: getShippingAddr(),
+          shippingMethod,
+          paymentMethod,
+          couponCode: couponResult ? couponCode : '',
+          customerNote: note,
         });
-
-        // Merge guest cart items into the newly created server cart
-        // Backend contract: { product, variant, quantity }
-        const mergeItems = guestCart.items.map((i) => ({
-          product: i.product._id,
-          variant: i.variantId || null,
-          quantity: i.quantity,
-        }));
-        if (mergeItems.length > 0) {
-          await mergeCartApi(mergeItems);
-          guestCart.clearCart();
-          qc.invalidateQueries({ queryKey: ['cart'] });
-        }
-      } else {
-        if (!selectedAddress) { toast.error('Select an address'); setPayProcessing(false); return; }
+        order = res.data.data;
+        setPendingOrder(order);
       }
 
-      const res = await placeOrder.mutateAsync({
-        shippingAddress: getShippingAddr(),
-        shippingMethod,
-        paymentMethod,
-        couponCode: couponResult ? couponCode : '',
-        customerNote: note,
-      });
-      const order = res.data.data;
-
-      // ── COD Advance flow ──────────────────────────────────────────
-      if (paymentMethod === 'cod') {
-        const advanceAmount = order.codAdvance?.amount || 0;
-        if (advanceAmount > 0 && !order.codAdvance?.paid) {
-          const advanceIntent = await createCODAdvanceIntentApi(order._id);
-          await payWithRazorpayAdvance(order, advanceIntent);
-          toast.success('Advance payment successful. Balance due on delivery.');
-        } else {
-          toast.success('Order placed!');
-        }
-        return goToOrder(order.orderNumber);
-      }
-
-      const intentRes = await createPaymentIntentApi(order._id);
-      const intent = intentRes.data.data;
-
-      if (paymentMethod === 'razorpay') await payWithRazorpay(order, intent);
-      else if (paymentMethod === 'stripe') await payWithStripe(order, intent);
-
-      toast.success('Payment successful');
+      await collectPayment(order);
       goToOrder(order.orderNumber);
     } catch (err) {
       const msg = err?.response?.data?.message || err?.message || 'Something went wrong';
-      toast.error(msg);
+      toast.error(
+        order
+          ? `${msg}. Your order ${order.orderNumber} is saved — you can retry the payment.`
+          : msg
+      );
     } finally {
       setPayProcessing(false);
     }
   };
+
+  // Order created but payment not finished — the server cart is now empty, so
+  // offer to complete the payment instead of showing "cart is empty".
+  if (pendingOrder) {
+    return (
+      <div className="bg-[#ffffff]">
+        <div className="max-w-lg mx-auto px-4 py-20 text-center">
+          <h1 className="text-[22px] font-semibold text-[#0a0a0f] mb-2">Complete your payment</h1>
+          <p className="text-[14px] text-[#6b7280] mb-6">
+            Order <strong>{pendingOrder.orderNumber}</strong> has been created but isn&apos;t paid yet.
+            Unpaid orders are cancelled automatically after a while.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button onClick={handlePlaceOrder} isLoading={payProcessing}>
+              {pendingOrder.paymentMethod === 'cod' ? 'Pay advance' : 'Retry payment'} →
+            </Button>
+            <Button variant="secondary" onClick={() => navigate(`/orders/${pendingOrder.orderNumber}`)}>
+              View order
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (items.length === 0) {
     return (
@@ -366,7 +372,7 @@ export default function CheckoutPage() {
           <div className="lg:col-span-2">
 
             {/* ══ STEP 0 — Guest: Contact + Address ══════════════════════════════ */}
-            {!isAuthenticated && step === 0 && (
+            {isGuestFlow && step === 0 && (
               <div className="bg-[#ffffff] border border-[#e5e7eb] rounded-2xl p-6 shadow-sm space-y-5">
                 <h2 className="text-[15px] font-semibold text-[#0a0a0f] flex items-center gap-2">
                   <HiUser className="w-5 h-5 text-[#1e88ff]" /> Contact Information
@@ -471,7 +477,7 @@ export default function CheckoutPage() {
                 </div>
 
                 <div className="flex justify-end pt-2">
-                  <Button onClick={handleGuestInfoContinue} isLoading={guestSubmitting}>
+                  <Button onClick={handleGuestInfoContinue} >
                     Continue to Payment →
                   </Button>
                 </div>
@@ -479,7 +485,7 @@ export default function CheckoutPage() {
             )}
 
             {/* ══ STEP 0 — Auth: Saved Addresses ═════════════════════════════════ */}
-            {isAuthenticated && step === 0 && (
+            {!isGuestFlow && step === 0 && (
               <div className="bg-[#ffffff] border border-[#e5e7eb] rounded-2xl p-6 shadow-sm">
                 <h2 className="text-[15px] font-semibold text-[#0a0a0f] flex items-center gap-2 mb-5">
                   <HiLocationMarker className="w-5 h-5 text-[#1e88ff]" /> Shipping Address
@@ -499,22 +505,22 @@ export default function CheckoutPage() {
                     {addresses.map((addr) => (
                       <label
                         key={addr._id}
-                        className={`block border-2 rounded-2xl p-4 cursor-pointer transition ${
-                          selectedAddress?._id === addr._id
+                        className={`block border-2 rounded-2xl p-4 cursor-pointer transition focus-within:ring-2 focus-within:ring-[#1e88ff]/40 ${
+                          activeAddress?._id === addr._id
                             ? 'border-[#1e88ff] bg-[#f2f4f8]'
                             : 'border-[#e5e7eb] hover:border-[#d1d5db]'
                         }`}
                       >
                         <input
-                          type="radio" name="address" className="hidden"
-                          checked={selectedAddress?._id === addr._id}
+                          type="radio" name="address" className="sr-only"
+                          checked={activeAddress?._id === addr._id}
                           onChange={() => setSelectedAddress(addr)}
                         />
                         <div className="flex items-start gap-3">
                           <div className={`w-4 h-4 mt-1 rounded-full border-2 shrink-0 flex items-center justify-center ${
-                            selectedAddress?._id === addr._id ? 'border-[#1e88ff]' : 'border-[#e5e7eb]'
+                            activeAddress?._id === addr._id ? 'border-[#1e88ff]' : 'border-[#e5e7eb]'
                           }`}>
-                            {selectedAddress?._id === addr._id && (
+                            {activeAddress?._id === addr._id && (
                               <div className="w-2 h-2 bg-[#1e88ff] rounded-full" />
                             )}
                           </div>
@@ -536,7 +542,7 @@ export default function CheckoutPage() {
                   </div>
                 )}
                 <div className="mt-6 flex justify-end">
-                  <Button onClick={() => setStep(1)} disabled={!selectedAddress}>
+                  <Button onClick={() => setStep(1)} disabled={!activeAddress}>
                     Continue to Payment →
                   </Button>
                 </div>
@@ -552,7 +558,7 @@ export default function CheckoutPage() {
                     {shippingMethods.length > 0 ? shippingMethods.map((m) => (
                       <label
                         key={m._id}
-                        className={`flex items-center justify-between border-2 rounded-2xl p-4 cursor-pointer transition ${
+                        className={`flex items-center justify-between border-2 rounded-2xl p-4 cursor-pointer transition focus-within:ring-2 focus-within:ring-[#1e88ff]/40 ${
                           shippingMethod === m.type
                             ? 'border-[#1e88ff] bg-[#f2f4f8]'
                             : 'border-[#e5e7eb] hover:border-[#d1d5db]'
@@ -564,7 +570,7 @@ export default function CheckoutPage() {
                           }`}>
                             {shippingMethod === m.type && <div className="w-2 h-2 bg-[#1e88ff] rounded-full" />}
                           </div>
-                          <input type="radio" name="shipping" value={m.type} className="hidden"
+                          <input type="radio" name="shipping" value={m.type} className="sr-only"
                             checked={shippingMethod === m.type} onChange={() => setShippingMethod(m.type)} />
                           <div>
                             <p className="font-semibold text-[13px] text-[#0a0a0f]">{m.name}</p>
@@ -589,14 +595,10 @@ export default function CheckoutPage() {
                     <HiCreditCard className="w-5 h-5 text-[#1e88ff]" /> Payment Method
                   </h2>
                   <div className="space-y-3">
-                    {[
-                      { id: 'cod', label: 'Cash on Delivery', desc: 'Pay with cash when your order arrives' },
-                      { id: 'razorpay', label: 'Razorpay', desc: 'UPI, Cards, Net Banking, Wallets' },
-                      { id: 'stripe', label: 'Credit/Debit Card', desc: 'Powered by Stripe — Visa, Mastercard, Amex' },
-                    ].map((m) => (
+                    {PAYMENT_METHODS.map((m) => (
                       <label
                         key={m.id}
-                        className={`flex items-center gap-3 border-2 rounded-2xl p-4 cursor-pointer transition ${
+                        className={`flex items-center gap-3 border-2 rounded-2xl p-4 cursor-pointer transition focus-within:ring-2 focus-within:ring-[#1e88ff]/40 ${
                           paymentMethod === m.id
                             ? 'border-[#1e88ff] bg-[#f2f4f8]'
                             : 'border-[#e5e7eb] hover:border-[#d1d5db]'
@@ -607,7 +609,7 @@ export default function CheckoutPage() {
                         }`}>
                           {paymentMethod === m.id && <div className="w-2 h-2 bg-[#1e88ff] rounded-full" />}
                         </div>
-                        <input type="radio" name="payment" value={m.id} className="hidden"
+                        <input type="radio" name="payment" value={m.id} className="sr-only"
                           checked={paymentMethod === m.id} onChange={() => setPaymentMethod(m.id)} />
                         <div>
                           <p className="font-semibold text-[13px] text-[#0a0a0f]">{m.label}</p>
@@ -636,11 +638,11 @@ export default function CheckoutPage() {
                   {/* Address summary */}
                   <div className="mb-5 p-4 bg-[#ffffff] rounded-xl border border-[#e5e7eb]">
                     <p className="text-[11px] font-bold uppercase tracking-wider text-[#1e88ff] mb-1">Shipping to</p>
-                    {isAuthenticated ? (
+                    {!isGuestFlow ? (
                       <>
-                        <p className="text-[13px] font-semibold text-[#0a0a0f]">{selectedAddress?.fullName}</p>
+                        <p className="text-[13px] font-semibold text-[#0a0a0f]">{activeAddress?.fullName}</p>
                         <p className="text-[12px] text-[#5b6270]">
-                          {selectedAddress?.addressLine1}, {selectedAddress?.city} {selectedAddress?.postalCode}
+                          {activeAddress?.addressLine1}, {activeAddress?.city} {activeAddress?.postalCode}
                         </p>
                       </>
                     ) : (
@@ -694,7 +696,7 @@ export default function CheckoutPage() {
                     />
                   </div>
 
-                  {!isAuthenticated && (
+                  {isGuestFlow && (
                     <div className="mt-4 p-3 bg-[#e7f8f0] border border-green-200 rounded-xl">
                       <p className="text-[12px] text-green-700">
                         ✓ A free account will be created with <strong>{guestInfo.email}</strong> so you can track your order.
