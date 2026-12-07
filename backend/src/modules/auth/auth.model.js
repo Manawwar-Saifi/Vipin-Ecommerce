@@ -119,16 +119,34 @@ const userSchema = new mongoose.Schema(
     passwordResetToken: { type: String, select: false },
     passwordResetExpires: { type: Date, select: false },
 
-    // ── Auth tokens ───────────────────────────────────────────────
-    refreshToken: { type: String, select: false },
+    // ── Login sessions (one per signed-in device, newest MAX_SESSIONS kept) ──
+    // Only SHA-256 hashes of refresh tokens are stored. On rotation the old
+    // hash moves to prevHash so a tab that refreshed a moment too late is
+    // still accepted briefly, and a token reused after that is treated as
+    // stolen (see auth.service refreshToken).
+    sessions: {
+      type: [
+        {
+          _id: false,
+          hash: { type: String, required: true },
+          prevHash: { type: String, default: null },
+          rotatedAt: { type: Date, default: null },
+          createdAt: { type: Date, default: Date.now },
+          expiresAt: { type: Date, required: true },
+          userAgent: { type: String, default: '' },
+        },
+      ],
+      default: [],
+      select: false,
+    },
 
     // ── Account status ────────────────────────────────────────────
     lastLogin: { type: Date, default: null },
+    isActive: { type: Boolean, default: true },
 
     // ── Brute-force protection (see auth.service login) ───────────
     failedLoginAttempts: { type: Number, default: 0, select: false },
     lockUntil: { type: Date, default: null, select: false },
-    isActive: { type: Boolean, default: true },
 
     // ── Password hashing version ─────────────────────────────────────
     // Tracks which algorithm hashed the password: 'argon2id' or 'bcrypt'
@@ -149,7 +167,8 @@ const userSchema = new mongoose.Schema(
       // Remove sensitive fields when converting to JSON
       transform(doc, ret) {
         delete ret.password;
-        delete ret.refreshToken;
+        delete ret.refreshToken; // legacy single-session field
+        delete ret.sessions;
         delete ret.emailVerifyToken;
         delete ret.emailVerifyExpires;
         delete ret.passwordResetToken;
@@ -167,6 +186,8 @@ const userSchema = new mongoose.Schema(
 // email index already created by `unique: true` on the field
 userSchema.index({ role: 1 });
 userSchema.index({ isActive: 1 });
+userSchema.index({ 'sessions.hash': 1 });
+userSchema.index({ 'sessions.prevHash': 1 });
 
 // ── Pre-save: hash password ─────────────────────────────────────────
 userSchema.pre('save', async function () {
@@ -230,7 +251,9 @@ userSchema.methods.generateAccessToken = function () {
 /** Generate long-lived refresh token (7 days default) */
 userSchema.methods.generateRefreshToken = function () {
   return jwt.sign(
-    { id: this._id },
+    // jti makes every token unique — two logins in the same second would
+    // otherwise produce identical tokens (and identical session hashes)
+    { id: this._id, jti: crypto.randomUUID() },
     env.jwt.refreshSecret,
     { expiresIn: env.jwt.refreshExpiry }
   );

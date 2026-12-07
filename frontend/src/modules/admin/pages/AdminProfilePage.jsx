@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useMutation } from '@tanstack/react-query';
 import {
   Box, Typography, Paper, TextField, Button, Grid, Chip, Avatar, Divider,
@@ -123,6 +124,45 @@ function PasswordForm() {
   );
 }
 
+function SignOutEverywhere() {
+  const navigate = useNavigate();
+  const logoutAll = useAuthStore((s) => s.logoutAll);
+  const [confirming, setConfirming] = useState(false);
+
+  const run = useMutation({
+    mutationFn: logoutAll,
+    onSuccess: () => {
+      toast.success('Signed out on all devices');
+      navigate('/login', { replace: true });
+    },
+    onError: (err) => toast.error(err.response?.data?.message || 'Could not sign out everywhere'),
+  });
+
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
+      <Box sx={{ flex: 1, minWidth: 220 }}>
+        <Typography sx={{ fontWeight: 600, fontSize: 14 }}>Sign out of all devices</Typography>
+        <Typography sx={{ fontSize: 13, color: 'text.secondary' }}>
+          Use this if you signed in on a shared computer or think someone else has access.
+          You'll need to sign in again here too.
+        </Typography>
+      </Box>
+      {confirming ? (
+        <Box sx={{ display: 'flex', gap: 1 }}>
+          <Button size="small" onClick={() => setConfirming(false)} disabled={run.isPending}>Cancel</Button>
+          <Button size="small" variant="contained" color="error" onClick={() => run.mutate()} disabled={run.isPending}>
+            {run.isPending ? 'Signing out…' : 'Yes, sign out everywhere'}
+          </Button>
+        </Box>
+      ) : (
+        <Button size="small" variant="outlined" color="error" onClick={() => setConfirming(true)}>
+          Sign out everywhere
+        </Button>
+      )}
+    </Box>
+  );
+}
+
 export default function AdminProfilePage() {
   const { user, setUser } = useAuthStore();
   const { data: profile, isLoading } = useProfile();
@@ -168,12 +208,15 @@ export default function AdminProfilePage() {
           <Typography sx={{ fontWeight: 600 }}>Password & security</Typography>
         </Box>
         <Typography sx={{ fontSize: 13, color: 'text.secondary', mb: 2 }}>
-          Changing your password signs out every other device. After 5 wrong passwords the
+          You can be signed in on up to 5 devices at once. Changing your password signs out
+          every other device. After 5 wrong passwords the
           account is locked for 15 minutes, and the admin panel signs you out after 30 minutes
           of inactivity.
         </Typography>
         <Divider sx={{ mb: 2 }} />
         <PasswordForm />
+        <Divider sx={{ my: 2.5 }} />
+        <SignOutEverywhere />
       </Paper>
     </Box>
   );

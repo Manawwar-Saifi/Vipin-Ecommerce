@@ -33,7 +33,9 @@ const auth = asyncHandler(async (req, res, next) => {
 
   // 3. Find user (lazy-load the model to avoid circular dependencies)
   const User = mongoose.model('User');
-  const user = await User.findById(decoded.id).select('-password -refreshToken');
+  // password and sessions are select:false already; -refreshToken also hides
+  // the legacy single-session field still present on older documents
+  const user = await User.findById(decoded.id).select('-refreshToken');
 
   if (!user) {
     throw ApiError.unauthorized('User not found. Token may be invalid');

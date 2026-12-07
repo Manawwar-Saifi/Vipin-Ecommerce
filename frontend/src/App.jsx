@@ -5,6 +5,7 @@ import { Toaster } from 'react-hot-toast';
 
 import queryClient from './lib/queryClient';
 import useAuthStore from './store/authStore';
+import { SESSION_HINT_KEY } from './lib/session';
 import MainLayout from './layouts/MainLayout';
 import ProtectedRoute from './components/ProtectedRoute';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -132,6 +133,19 @@ export default function App() {
 
   useEffect(() => {
     checkAuth();
+  }, [checkAuth]);
+
+  // Keep tabs in step: tokens live in memory per tab, so a logout (or login)
+  // in another tab is only visible through the shared localStorage hint.
+  useEffect(() => {
+    const onStorage = (e) => {
+      if (e.key !== SESSION_HINT_KEY) return;
+      const { isAuthenticated, clearSession } = useAuthStore.getState();
+      if (e.newValue === null && isAuthenticated) clearSession();
+      if (e.newValue === '1' && !isAuthenticated) checkAuth();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, [checkAuth]);
 
   if (isLoading) {

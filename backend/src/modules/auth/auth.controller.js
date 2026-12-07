@@ -26,9 +26,20 @@ const REFRESH_COOKIE_OPTIONS = {
   signed: true,
 };
 
+// Same attributes minus maxAge — clearCookie must match how it was set
+const CLEAR_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: env.isProd,
+  sameSite: env.isProd ? 'none' : 'lax',
+  signed: true,
+};
+
+/** Recorded on each session so a user can recognise their devices */
+const deviceOf = (req) => ({ userAgent: req.get('user-agent') || '' });
+
 // ── Register ────────────────────────────────────────────────────────
 export const register = asyncHandler(async (req, res) => {
-  const { user, accessToken, refreshToken, csrf } = await authService.register(req.body);
+  const { user, accessToken, refreshToken, csrf } = await authService.register(req.body, deviceOf(req));
 
   // Set refresh token in httpOnly cookie
   res.cookie('refreshToken', refreshToken, REFRESH_COOKIE_OPTIONS);
@@ -47,7 +58,7 @@ export const register = asyncHandler(async (req, res) => {
 
 // ── Login ───────────────────────────────────────────────────────────
 export const login = asyncHandler(async (req, res) => {
-  const { user, accessToken, refreshToken, csrf } = await authService.login(req.body);
+  const { user, accessToken, refreshToken, csrf } = await authService.login(req.body, deviceOf(req));
 
   res.cookie('refreshToken', refreshToken, REFRESH_COOKIE_OPTIONS);
 
@@ -71,8 +82,11 @@ export const refreshToken = asyncHandler(async (req, res) => {
   const { accessToken, refreshToken: newRefreshToken, csrf } =
     await authService.refreshToken(token);
 
-  // Rotate the cookie
-  res.cookie('refreshToken', newRefreshToken, REFRESH_COOKIE_OPTIONS);
+  // Rotate the cookie — unless this was a grace-window refresh, where the
+  // browser already holds the newer token from a parallel request
+  if (newRefreshToken) {
+    res.cookie('refreshToken', newRefreshToken, REFRESH_COOKIE_OPTIONS);
+  }
 
   res.status(200).json(
     ApiResponse.ok({ accessToken, csrf }, 'Token refreshed')
@@ -81,17 +95,19 @@ export const refreshToken = asyncHandler(async (req, res) => {
 
 // ── Logout ──────────────────────────────────────────────────────────
 export const logout = asyncHandler(async (req, res) => {
-  await authService.logout(req.user._id);
+  // Ends only this device's session; other devices stay signed in
+  await authService.logout(req.user._id, req.signedCookies.refreshToken);
 
-  // Clear refresh token cookie
-  res.clearCookie('refreshToken', {
-    httpOnly: true,
-    secure: env.isProd,
-    sameSite: env.isProd ? 'none' : 'lax',
-    signed: true,
-  });
-
+  res.clearCookie('refreshToken', CLEAR_COOKIE_OPTIONS);
   res.status(200).json(ApiResponse.ok(null, 'Logged out successfully'));
+});
+
+// ── Logout everywhere ───────────────────────────────────────────────
+export const logoutAll = asyncHandler(async (req, res) => {
+  await authService.logoutAll(req.user._id);
+
+  res.clearCookie('refreshToken', CLEAR_COOKIE_OPTIONS);
+  res.status(200).json(ApiResponse.ok(null, 'Signed out on all devices'));
 });
 
 // ── Forgot Password ─────────────────────────────────────────────────
@@ -117,7 +133,7 @@ export const resetPassword = asyncHandler(async (req, res) => {
 export const changePassword = asyncHandler(async (req, res) => {
   const { currentPassword, newPassword } = req.body;
   const { refreshToken } = await authService.changePassword(
-    req.user._id, currentPassword, newPassword
+    req.user._id, currentPassword, newPassword, deviceOf(req)
   );
   // Keep this session alive with the rotated refresh token (others are revoked)
   res.cookie('refreshToken', refreshToken, REFRESH_COOKIE_OPTIONS);

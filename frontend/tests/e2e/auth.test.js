@@ -34,8 +34,10 @@ test.describe('Authentication Flow', () => {
     const email = uniqueEmail();
     await registerNewUser(page, email);
 
-    // Drop the session (fresh page load rehydrates auth from localStorage)
-    await page.evaluate(() => localStorage.removeItem('accessToken'));
+    // Drop the session: the refresh cookie restores it on reload, and the
+    // hint tells the app to try — clear both to become a guest again
+    await page.context().clearCookies();
+    await page.evaluate(() => localStorage.removeItem('bw_has_session'));
     await page.goto('/login');
 
     await page.fill('input[placeholder="you@example.com"]', email);
@@ -45,6 +47,23 @@ test.describe('Authentication Flow', () => {
 
     // Should redirect to home after successful login
     await expect(page).toHaveURL('/');
+  });
+
+  test('should stay signed in after a reload, with no token in storage', async ({ page }) => {
+    await registerNewUser(page, uniqueEmail());
+
+    // A full reload wipes the in-memory access token; the httpOnly refresh
+    // cookie must bring the session back
+    await page.reload();
+    await page.goto('/profile');
+    await expect(page.getByRole('heading', { name: 'My Account' })).toBeVisible();
+
+    // No JWT may be readable from page storage
+    const storedJwts = await page.evaluate(() =>
+      [...Object.values(localStorage), ...Object.values(sessionStorage)]
+        .filter((v) => typeof v === 'string' && v.startsWith('eyJ')).length
+    );
+    expect(storedJwts).toBe(0);
   });
 
   test('should access protected profile page after login', async ({ page }) => {
@@ -62,7 +81,8 @@ test.describe('Authentication Flow', () => {
     // viewport so the hamburger (lg:hidden) becomes visible.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.click('button[aria-label="Menu"]');
-    await page.click('button:has-text("Logout")');
+    // Exact name: the (hidden at this width) desktop button is "Log out"
+    await page.getByRole('button', { name: 'Logout', exact: true }).click();
 
     // Should redirect to home after logout
     await expect(page).toHaveURL('/');

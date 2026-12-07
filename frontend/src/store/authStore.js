@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import api from '../api/axios.js';
+import api, { refreshSession } from '../api/axios.js';
+import { setAccessToken, clearAccessToken, hasSessionHint } from '../lib/session.js';
 import queryClient from '../lib/queryClient.js';
 import { mergeCartApi } from '../api/cartApi.js';
 import useGuestCartStore from './guestCartStore.js';
@@ -10,8 +11,9 @@ import useGuestCartStore from './guestCartStore.js';
  * Usage in any component:
  *   const { user, isAuthenticated, login, logout } = useAuthStore();
  *
- * The CSRF token is NOT kept here: the axios client reads it from the `csrf`
- * claim inside the access token on every request (see api/axios.js).
+ * The access token is NOT kept here or in localStorage — it lives in memory
+ * (lib/session.js) and is restored after a reload via the refresh cookie.
+ * The CSRF token is read from the access token's `csrf` claim (api/axios.js).
  */
 
 /**
@@ -47,7 +49,7 @@ const useAuthStore = create((set) => ({
 
   // ── Forget the session locally (token already invalid / logged out) ─
   clearSession: () => {
-    localStorage.removeItem('accessToken');
+    clearAccessToken();
     // Drop every cached query so the next user in this tab never sees the
     // previous user's cart, orders, addresses, etc.
     queryClient.clear();
@@ -60,7 +62,7 @@ const useAuthStore = create((set) => ({
     const { user, accessToken } = data.data;
 
     queryClient.clear(); // discard any guest/previous-user cache
-    localStorage.setItem('accessToken', accessToken);
+    setAccessToken(accessToken);
     await mergeGuestCart();
     set({ user, isAuthenticated: true, isLoading: false });
 
@@ -73,7 +75,7 @@ const useAuthStore = create((set) => ({
     const { user, accessToken } = data.data;
 
     queryClient.clear();
-    localStorage.setItem('accessToken', accessToken);
+    setAccessToken(accessToken);
     await mergeGuestCart();
     set({ user, isAuthenticated: true, isLoading: false });
 
@@ -90,21 +92,36 @@ const useAuthStore = create((set) => ({
     useAuthStore.getState().clearSession();
   },
 
-  // ── Check auth on app load (called once in App.jsx) ───────────────
+  // ── Sign out on every device ──────────────────────────────────────
+  logoutAll: async () => {
+    await api.post('/auth/logout-all');
+    useAuthStore.getState().clearSession();
+  },
+
+  // ── Restore the session on app load (called once in App.jsx) ──────
   checkAuth: async () => {
-    const token = localStorage.getItem('accessToken');
-    if (!token) {
+    // Never signed in on this browser → guest, no network call
+    if (!hasSessionHint()) {
       set({ user: null, isAuthenticated: false, isLoading: false });
       return;
     }
 
     try {
-      // If the access token has expired, the axios interceptor refreshes it
-      // and retries this request transparently.
+      // The access token isn't stored anywhere — get a fresh one with the
+      // httpOnly refresh cookie, then load the user.
+      await refreshSession();
       const { data } = await api.get('/auth/me');
       set({ user: data.data, isAuthenticated: true, isLoading: false });
-    } catch {
-      useAuthStore.getState().clearSession();
+    } catch (err) {
+      const status = err.response?.status;
+      if (status === 401 || status === 403) {
+        // The session really is over (expired, revoked, signed out elsewhere)
+        useAuthStore.getState().clearSession();
+      } else {
+        // Network/server error: show as signed out for now but keep the hint,
+        // so the next page load tries again instead of forgetting the session
+        set({ user: null, isAuthenticated: false, isLoading: false });
+      }
     }
   },
 }));

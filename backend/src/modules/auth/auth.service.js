@@ -24,8 +24,25 @@ const LOGIN_LOCK_MINUTES = Number(process.env.LOGIN_LOCK_MINUTES) || 15;
 
 const STAFF_PASSWORD_RULE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{12,128}$/;
 
+// A tab that refreshes a moment after another tab rotated the shared cookie
+// presents the previous token; accept it for this long.
+const ROTATION_GRACE_MS = 60 * 1000;
+
+/** When a refresh token stops being valid (its JWT exp claim) */
+const sessionExpiry = (token) => new Date(jwt.decode(token).exp * 1000);
+
+/** Issue a refresh token and record it as a new login session */
+const startSession = async (user, userAgent) => {
+  const refreshToken = user.generateRefreshToken();
+  await authRepo.addSession(user._id, refreshToken, {
+    expiresAt: sessionExpiry(refreshToken),
+    userAgent,
+  });
+  return refreshToken;
+};
+
 // ── Register ────────────────────────────────────────────────────────
-export const register = async ({ firstName, lastName, email, password, phone }) => {
+export const register = async ({ firstName, lastName, email, password, phone }, { userAgent } = {}) => {
   // Check if email already exists
   const existingUser = await authRepo.findByEmail(email);
   if (existingUser) {
@@ -55,10 +72,7 @@ export const register = async ({ firstName, lastName, email, password, phone }) 
 
   // Generate auth tokens (includes CSRF claim)
   const { token: accessToken, csrf } = user.generateAccessToken();
-  const refreshToken = user.generateRefreshToken();
-
-  // Save refresh token to DB
-  await authRepo.updateRefreshToken(user._id, refreshToken);
+  const refreshToken = await startSession(user, userAgent);
 
   return {
     user,
@@ -70,7 +84,7 @@ export const register = async ({ firstName, lastName, email, password, phone }) 
 };
 
 // ── Login ───────────────────────────────────────────────────────────
-export const login = async ({ email, password }) => {
+export const login = async ({ email, password }, { userAgent } = {}) => {
   // Find user with password field included
   const user = await authRepo.findByEmail(email);
   if (!user) {
@@ -108,12 +122,10 @@ export const login = async ({ email, password }) => {
     await authRepo.resetFailedLogins(user._id);
   }
 
-  // Generate tokens (includes CSRF claim)
+  // Generate tokens (includes CSRF claim) — a new session for this device;
+  // the user's other devices stay signed in
   const { token: accessToken, csrf } = user.generateAccessToken();
-  const refreshToken = user.generateRefreshToken();
-
-  // Save refresh token + update last login
-  await authRepo.updateRefreshToken(user._id, refreshToken);
+  const refreshToken = await startSession(user, userAgent);
   await authRepo.updateLastLogin(user._id);
 
   return { user, accessToken, refreshToken, csrf };
@@ -133,30 +145,68 @@ export const refreshToken = async (token) => {
     throw ApiError.unauthorized('Invalid or expired refresh token');
   }
 
-  // Find user by refresh token (must be the CURRENT one — rotated tokens fail)
-  const user = await authRepo.findByRefreshToken(token);
-  if (!user || user._id.toString() !== String(decoded.id)) {
+  // 1. Normal case: the token is a session's CURRENT token → rotate it
+  const user = await authRepo.findBySessionToken(token);
+  if (user) {
+    if (user._id.toString() !== String(decoded.id)) {
+      throw ApiError.unauthorized('Invalid refresh token');
+    }
+    if (!user.isActive) {
+      throw ApiError.unauthorized('Account has been deactivated');
+    }
+
+    const { token: accessToken, csrf } = user.generateAccessToken();
+    const newRefreshToken = user.generateRefreshToken();
+    const rotated = await authRepo.rotateSession(
+      user._id, token, newRefreshToken, sessionExpiry(newRefreshToken)
+    );
+    if (rotated) {
+      return { accessToken, refreshToken: newRefreshToken, csrf };
+    }
+    // Lost a race: a parallel request (another tab) rotated this token a
+    // moment ago and the browser already holds its new cookie. Fall through
+    // to the grace check below.
+  }
+
+  // 2. The token was rotated away. Accept it only within the grace window
+  //    (two tabs refreshing at once); later reuse means it was stolen.
+  const rotatedOwner = await authRepo.findByRotatedSessionToken(token);
+  if (!rotatedOwner || rotatedOwner._id.toString() !== String(decoded.id)) {
     throw ApiError.unauthorized('Invalid refresh token');
   }
 
-  // Check if account is active
-  if (!user.isActive) {
+  const tokenHash = authRepo.hashToken(token);
+  const session = rotatedOwner.sessions.find((s) => s.prevHash === tokenHash);
+  const withinGrace =
+    session?.rotatedAt && Date.now() - session.rotatedAt.getTime() <= ROTATION_GRACE_MS;
+
+  if (!withinGrace) {
+    // Reuse of an old token: end that session so whoever holds it (the
+    // attacker or the real user) has to sign in again.
+    await authRepo.removeSession(rotatedOwner._id, token);
+    throw ApiError.unauthorized('Session expired. Please sign in again');
+  }
+  if (!rotatedOwner.isActive) {
     throw ApiError.unauthorized('Account has been deactivated');
   }
 
-  // Generate new token pair (includes CSRF claim)
-  const { token: accessToken, csrf } = user.generateAccessToken();
-  const newRefreshToken = user.generateRefreshToken();
-
-  // Rotate refresh token in DB
-  await authRepo.updateRefreshToken(user._id, newRefreshToken);
-
-  return { accessToken, refreshToken: newRefreshToken, csrf };
+  // Issue an access token only — the cookie already holds the newer refresh
+  // token set by the request that won the race, so don't touch it.
+  const { token: accessToken, csrf } = rotatedOwner.generateAccessToken();
+  return { accessToken, refreshToken: null, csrf };
 };
 
 // ── Logout ──────────────────────────────────────────────────────────
-export const logout = async (userId) => {
-  await authRepo.clearRefreshToken(userId);
+/** Sign out THIS device only (the session the refresh cookie belongs to). */
+export const logout = async (userId, refreshTokenValue) => {
+  if (refreshTokenValue) {
+    await authRepo.removeSession(userId, refreshTokenValue);
+  }
+};
+
+/** Sign out every device, including this one. */
+export const logoutAll = async (userId) => {
+  await authRepo.clearSessions(userId);
 };
 
 // ── Forgot Password ─────────────────────────────────────────────────
@@ -198,7 +248,7 @@ export const resetPassword = async (token, newPassword) => {
   await authRepo.save(user);
 
   // Sign out every existing session — whoever had the old password is out
-  await authRepo.clearRefreshToken(user._id);
+  await authRepo.clearSessions(user._id);
   // Proven owner of the inbox — lift any brute-force lock
   await authRepo.resetFailedLogins(user._id);
 
@@ -209,7 +259,7 @@ export const resetPassword = async (token, newPassword) => {
 };
 
 // ── Change Password ─────────────────────────────────────────────────
-export const changePassword = async (userId, currentPassword, newPassword) => {
+export const changePassword = async (userId, currentPassword, newPassword, { userAgent } = {}) => {
   // Get user with password field
   const user = await authRepo.findByIdWithPassword(userId);
   if (!user) {
@@ -237,10 +287,13 @@ export const changePassword = async (userId, currentPassword, newPassword) => {
   user.password = newPassword;
   await authRepo.save(user);
 
-  // Rotate the refresh token: every OTHER session is signed out, and the
-  // caller gets a fresh token so the current session continues.
+  // Every OTHER device is signed out; the caller gets a fresh session so
+  // this device stays signed in.
   const newRefreshToken = user.generateRefreshToken();
-  await authRepo.updateRefreshToken(user._id, newRefreshToken);
+  await authRepo.keepOnlySession(user._id, newRefreshToken, {
+    expiresAt: sessionExpiry(newRefreshToken),
+    userAgent,
+  });
 
   // Notify the user their password was changed (fire-and-forget)
   sendPasswordChangedEmail(user).catch((err) =>

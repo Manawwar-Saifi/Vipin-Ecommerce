@@ -1,13 +1,15 @@
 import axios from 'axios';
 import useAuthStore from '../store/authStore';
+import { getAccessToken, setAccessToken, hasSessionHint } from '../lib/session';
 
 /**
  * Axios instance configured for the BudsWiser backend.
  *
  * Features:
  * - Base URL from .env
- * - Auto-attaches access token to every request
+ * - Auto-attaches the in-memory access token to every request
  * - On 401: silently refreshes token and retries the failed request
+ *   (one shared refresh at a time — see refreshSession)
  * - Credentials (cookies) included for refresh token
  * - CSRF token (X-CSRF-Token) on state-changing requests
  */
@@ -38,7 +40,7 @@ function getCsrfFromToken(token) {
 // ── Request interceptor: attach access token + CSRF token ─────────────
 api.interceptors.request.use(
   (config) => {
-    const token = localStorage.getItem('accessToken');
+    const token = getAccessToken();
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
 
@@ -57,18 +59,29 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// ── Response interceptor: handle 401 + auto-refresh ─────────────────
-let isRefreshing = false;
-let failedQueue = [];
+// ── Refresh: one request at a time ───────────────────────────────────
+// Every caller (app start-up, any number of failed requests) shares the same
+// in-flight refresh. Two parallel refreshes would race to rotate the same
+// refresh cookie.
+let refreshPromise = null;
 
-function processQueue(error, token = null) {
-  failedQueue.forEach(({ resolve, reject }) => {
-    if (error) reject(error);
-    else resolve(token);
-  });
-  failedQueue = [];
+export function refreshSession() {
+  if (!refreshPromise) {
+    refreshPromise = api
+      .post('/auth/refresh-token')
+      .then(({ data }) => {
+        const token = data.data.accessToken;
+        setAccessToken(token);
+        return token;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
 }
 
+// ── Response interceptor: handle 401 + auto-refresh ─────────────────
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
@@ -77,6 +90,7 @@ api.interceptors.response.use(
     // Only handle 401 (unauthorized) and not on refresh/login endpoints
     if (
       error.response?.status !== 401 ||
+      !originalRequest ||
       originalRequest._retry ||
       originalRequest.url?.includes('/auth/login') ||
       originalRequest.url?.includes('/auth/refresh-token') ||
@@ -85,45 +99,25 @@ api.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    // If already refreshing, queue this request
-    if (isRefreshing) {
-      return new Promise((resolve, reject) => {
-        failedQueue.push({ resolve, reject });
-      }).then((token) => {
-        originalRequest.headers.Authorization = `Bearer ${token}`;
-        return api(originalRequest);
-      });
+    // A guest who never signed in has no refresh cookie — don't ask
+    if (!getAccessToken() && !hasSessionHint()) {
+      return Promise.reject(error);
     }
 
     originalRequest._retry = true;
-    isRefreshing = true;
 
     try {
-      // Call refresh endpoint (cookie sends refresh token automatically)
-      const { data } = await api.post('/auth/refresh-token');
-      const newToken = data.data.accessToken;
-
-      // Save new token
-      localStorage.setItem('accessToken', newToken);
-
-      // Retry all queued requests
-      processQueue(null, newToken);
-
-      // Retry the original request
-      originalRequest.headers.Authorization = `Bearer ${newToken}`;
+      await refreshSession();
+      // The request interceptor attaches the new token + CSRF header
       return api(originalRequest);
-    } catch (refreshError) {
+    } catch {
       // Refresh failed — the session is over. Clear it and let the route
       // guards send the user to /login if the current page needs auth.
       // (No hard redirect: guests on public pages must keep browsing.)
-      processQueue(refreshError, null);
-      localStorage.removeItem('accessToken');
       useAuthStore.getState().clearSession();
 
       // Surface the ORIGINAL error (e.g. 401 "login required") to the caller
       return Promise.reject(error);
-    } finally {
-      isRefreshing = false;
     }
   }
 );

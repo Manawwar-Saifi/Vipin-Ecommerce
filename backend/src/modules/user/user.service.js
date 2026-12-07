@@ -2,7 +2,7 @@ import ApiError from '../../utils/ApiError.js';
 import { ROLES, ALL_PERMISSIONS } from '../../constants/index.js';
 import { uploadToCloudinary, deleteFromCloudinary } from '../../config/cloudinary.js';
 import * as userRepo from './user.repository.js';
-import { findByEmail } from '../auth/auth.repository.js';
+import { findByEmail, clearSessions } from '../auth/auth.repository.js';
 
 /**
  * User service — business logic for profile, addresses, and staff management.
@@ -42,6 +42,7 @@ export const updateAvatar = async (userId, fileBuffer) => {
 export const deactivateAccount = async (userId) => {
   const user = await userRepo.deactivateUser(userId);
   if (!user) throw ApiError.notFound('User not found');
+  await clearSessions(userId); // sign the account out everywhere
   return user;
 };
 
@@ -136,7 +137,9 @@ export const removeStaff = async (staffId, requestingUser) => {
     throw ApiError.forbidden('Only super admin can remove admin access');
   }
 
-  return userRepo.removeStaffAccess(staffId);
+  const updated = await userRepo.removeStaffAccess(staffId);
+  await clearSessions(staffId); // end their open admin sessions now
+  return updated;
 };
 
 // ── Admin: Create Admin (super_admin only) ──────────────────────────
@@ -169,5 +172,7 @@ export const deleteAdmin = async (adminId, requestingUser) => {
     throw ApiError.badRequest('Cannot delete your own admin account');
   }
 
-  return userRepo.removeStaffAccess(adminId);
+  const updated = await userRepo.removeStaffAccess(adminId);
+  await clearSessions(adminId); // end their open admin sessions now
+  return updated;
 };

@@ -15,6 +15,7 @@ import {
   login,
   refreshToken,
   logout,
+  logoutAll,
   forgotPassword,
   resetPassword,
   changePassword,
@@ -38,7 +39,8 @@ const router = Router();
  *   POST /resend-verification — Resend verification email
  *
  * Protected routes (auth required):
- *   POST /logout              — Logout (clear tokens)
+ *   POST /logout              — Logout this device
+ *   POST /logout-all          — Logout every device
  *   PUT  /change-password     — Change password (needs current password)
  *   GET  /me                  — Get current user profile
  */
@@ -54,6 +56,7 @@ router.post('/resend-verification', validate(resendVerificationSchema), resendVe
 
 // ── Protected ───────────────────────────────────────────────────────
 router.post('/logout', auth, logout);
+router.post('/logout-all', auth, logoutAll);
 router.put('/change-password', auth, validate(changePasswordSchema), changePassword);
 router.get('/me', auth, getMe);
 

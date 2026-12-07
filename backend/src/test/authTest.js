@@ -52,7 +52,7 @@ async function runTests() {
 
   // Clean up test data
   const User = mongoose.model('User');
-  await User.deleteMany({ email: { $in: ['customer@test.com', 'editor@test.com', 'newadmin@test.com', 'weakstaff@test.com', 'lockout@test.com'] } });
+  await User.deleteMany({ email: { $in: ['customer@test.com', 'editor@test.com', 'newadmin@test.com', 'weakstaff@test.com', 'lockout@test.com', 'sessions@test.com'] } });
 
   // ── 1. Register ───────────────────────────────────────────────────
   console.log('Register:');
@@ -272,6 +272,110 @@ async function runTests() {
   const lockedRight = await request('POST', '/auth/login', { email: 'lockout@test.com', password: 'Lock@12345' });
   assert(lockedRight.status === 429, 'Correct password refused while locked');
   assert(!lockedRight.data.data?.accessToken, 'No token issued while locked');
+
+  // ── 25. Sessions: several devices, rotation, logout, reuse ────────
+  console.log('\nSessions:');
+  const SESS_EMAIL = 'sessions@test.com';
+  const SESS_PASS = 'Sess@12345';
+  await request('POST', '/auth/register', {
+    firstName: 'Sess', lastName: 'Test', email: SESS_EMAIL, password: SESS_PASS,
+  });
+
+  // Each "device" is a { token, cookie } pair, like one browser's state
+  const cookieFrom = (res) => (res.headers.get('set-cookie') || '').split(';')[0] || null;
+  const device = async () => {
+    const res = await fetch(`${BASE}/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: SESS_EMAIL, password: SESS_PASS }),
+    });
+    const body = await res.json();
+    return { token: body.data?.accessToken, cookie: cookieFrom(res) };
+  };
+  const refresh = async (dev) => {
+    const res = await fetch(`${BASE}/auth/refresh-token`, {
+      method: 'POST', headers: { Cookie: dev.cookie || '' },
+    });
+    const body = await res.json();
+    const newCookie = cookieFrom(res);
+    return { status: res.status, token: body.data?.accessToken, cookie: newCookie };
+  };
+  const post = async (path, dev) => {
+    const res = await fetch(`${BASE}${path}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${dev.token}`, 'X-CSRF-Token': csrfOf(dev.token), Cookie: dev.cookie || '',
+      },
+    });
+    return res.status;
+  };
+
+  const a = await device();
+  const b = await device();
+  assert(a.cookie && b.cookie && a.cookie !== b.cookie, 'Two logins get two different sessions');
+
+  const a1 = await refresh(a);
+  assert(a1.status === 200 && a1.cookie, 'Device A refresh rotates its cookie');
+  const b1 = await refresh(b);
+  assert(b1.status === 200, 'Device B still signed in (multi-device)');
+
+  // Another tab presents A's previous cookie right after the rotation
+  const late = await refresh(a);
+  assert(late.status === 200 && late.token, 'Just-rotated token accepted in grace window');
+  assert(!late.cookie, 'Grace refresh leaves the newer cookie alone');
+
+  // Logout on A ends only A's session
+  const devA = { token: a1.token, cookie: a1.cookie };
+  assert((await post('/auth/logout', devA)) === 200, 'Logout device A returns 200');
+  assert((await refresh(devA)).status === 401, "Device A's session is gone after logout");
+  const devB = { token: b1.token, cookie: b1.cookie };
+  const b2 = await refresh(devB);
+  assert(b2.status === 200, 'Device B unaffected by A logging out');
+  devB.cookie = b2.cookie; devB.token = b2.token;
+
+  // Reuse of an old token after the grace window = stolen → session ended
+  const c = await device();
+  const c1 = await refresh(c);
+  await User.updateOne(
+    { email: SESS_EMAIL },
+    { $set: { 'sessions.$[].rotatedAt': new Date(Date.now() - 5 * 60 * 1000) } }
+  );
+  assert((await refresh(c)).status === 401, 'Old token reused after grace is rejected');
+  assert((await refresh(c1)).status === 401, 'Reuse also kills the newer token of that session');
+
+  // At most 5 sessions — the oldest is dropped
+  const first = await device();
+  for (let i = 0; i < 5; i++) await device();
+  assert((await refresh(first)).status === 401, 'Oldest session dropped past 5 devices');
+
+  // Changing the password signs out every OTHER device
+  const d = await device();
+  const e = await device();
+  const chg = await fetch(`${BASE}/auth/change-password`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json', Authorization: `Bearer ${d.token}`,
+      'X-CSRF-Token': csrfOf(d.token), Cookie: d.cookie,
+    },
+    body: JSON.stringify({ currentPassword: SESS_PASS, newPassword: 'Sess@67890' }),
+  });
+  const dCookie = cookieFrom(chg);
+  assert(chg.status === 200 && dCookie, 'Change password returns a fresh cookie');
+  assert((await refresh(e)).status === 401, 'Other device signed out by password change');
+  const dAfter = await refresh({ cookie: dCookie });
+  assert(dAfter.status === 200, 'Device that changed the password stays signed in');
+
+  // Sign out everywhere
+  const dDev = { token: dAfter.token, cookie: dAfter.cookie };
+  assert((await post('/auth/logout-all', dDev)) === 200, 'Logout-all returns 200');
+  assert((await refresh(dDev)).status === 401, 'No session survives logout-all');
+
+  // Sessions never leak in API responses
+  const meRes = await fetch(`${BASE}/auth/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: SESS_EMAIL, password: 'Sess@67890' }),
+  });
+  const meBody = await meRes.json();
+  assert(meBody.data?.user && !('sessions' in meBody.data.user), 'Login response hides sessions');
 
   console.log('\n══════════════════════════════════════');
   console.log('  ALL TESTS COMPLETE');
