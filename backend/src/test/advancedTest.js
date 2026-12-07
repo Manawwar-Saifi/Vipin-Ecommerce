@@ -4,7 +4,6 @@
  */
 
 import mongoose from 'mongoose';
-import env from '../config/env.js';
 import testMongoUri from './testDb.js';
 import app from '../../app.js';
 
@@ -67,9 +66,9 @@ async function runTests() {
 
   // Deliver + pay (so analytics picks it up)
   assert(orderId, `Order created: ${orderId}`);
-  const s1 = await request('PUT', `/orders/${orderId}/status`, { status: 'confirmed' }, adminToken);
-  const s2 = await request('PUT', `/orders/${orderId}/status`, { status: 'processing' }, adminToken);
-  const s3 = await request('PUT', `/orders/${orderId}/status`, { status: 'shipped' }, adminToken);
+  await request('PUT', `/orders/${orderId}/status`, { status: 'confirmed' }, adminToken);
+  await request('PUT', `/orders/${orderId}/status`, { status: 'processing' }, adminToken);
+  await request('PUT', `/orders/${orderId}/status`, { status: 'shipped' }, adminToken);
   const s4 = await request('PUT', `/orders/${orderId}/status`, { status: 'delivered' }, adminToken);
   assert(s4.data.data?.paymentStatus === 'paid', `Order delivered & paid: ${s4.data.data?.paymentStatus}`);
 
@@ -110,7 +109,7 @@ async function runTests() {
   assert(approved.data.data?.commissionPercentage === 15, 'Commission: 15%');
 
   // Check user role changed to vendor
-  const userAfter = await request('GET', '/auth/me', null, customerToken);
+  await request('GET', '/auth/me', null, customerToken);
   // Need to re-login to get updated token
   const vLogin = await request('POST', '/auth/login', { email: 'customer@test.com', password: 'NewPass@123' });
   assert(vLogin.data.data?.user?.role === 'vendor', 'User role changed to vendor');

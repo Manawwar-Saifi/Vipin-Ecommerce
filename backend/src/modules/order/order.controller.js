@@ -84,6 +84,6 @@ export const addNote = asyncHandler(async (req, res) => {
 });
 
 export const addTrackingEvent = asyncHandler(async (req, res) => {
-  const order = await orderService.addTrackingEvent(req.params.id, req.body, req.user._id);
+  const order = await orderService.addTrackingEvent(req.params.id, req.body);
   res.status(200).json(ApiResponse.ok(order, 'Tracking event added'));
 });

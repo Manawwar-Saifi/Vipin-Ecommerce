@@ -471,7 +471,7 @@ export const addNote = async (orderId, note, adminId) => {
 
 // ── Add Tracking Event ─────────────────────────────────────────────
 
-export const addTrackingEvent = async (orderId, { status, description, location, source = 'manual', carrier, trackingId }, adminId) => {
+export const addTrackingEvent = async (orderId, { status, description, location, source = 'manual', carrier, trackingId }) => {
   const order = await orderRepo.findById(orderId);
   if (!order) throw ApiError.notFound('Order not found');
 

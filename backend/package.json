@@ -19,7 +19,8 @@
     "test:advanced": "node src/test/advancedTest.js",
     "test:integration": "node src/test/integrationTest.js",
     "test:vitest": "vitest run",
-    "test:all": "node test-all.js"
+    "test:all": "node test-all.js",
+    "lint": "eslint ."
   },
   "keywords": [],
   "author": "",
@@ -52,6 +53,9 @@
     "zod": "^4.3.6"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "globals": "^17.15.0",
     "nodemon": "^3.1.14",
     "supertest": "^7.3.1",
     "vitest": "^5.0.5"

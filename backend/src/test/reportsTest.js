@@ -6,7 +6,6 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
 import mongoose from 'mongoose';
-import env from '../config/env.js';
 import testMongoUri from './testDb.js';
 import { generateReport, listReports, getReport } from '../modules/reports/report.service.js';
 import User from '../modules/auth/auth.model.js';
@@ -191,5 +190,23 @@ describe('Reports Module', () => {
       generateReport({ type: 'invalid', format: 'csv', filters: {} }, adminUser._id),
       /Unsupported report type/
     );
+  });
+
+  it('answers 404 (not a crash) for an unknown report id', async () => {
+    if (!dbAvailable) {
+      console.log('  ⏭ Skipped: MongoDB unavailable');
+      return;
+    }
+
+    const { getOne, download } = await import('../modules/reports/report.controller.js');
+    const req = { params: { id: new mongoose.Types.ObjectId().toString() }, query: {} };
+    for (const handler of [getOne, download]) {
+      // asyncHandler passes errors to next(); a missing import would surface
+      // here as a ReferenceError instead of a 404 ApiError
+      const err = await new Promise((resolve) => {
+        handler(req, { status: () => ({ json: () => resolve(null) }) }, resolve);
+      });
+      assert.strictEqual(err?.statusCode, 404, `expected 404, got ${err?.name}: ${err?.message}`);
+    }
   });
 });

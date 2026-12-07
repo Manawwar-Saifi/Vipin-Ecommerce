@@ -19,7 +19,7 @@ export const getBySlug = async (slug) => {
   return col;
 };
 
-export const create = async (data, imageBuffer) => {
+export const create = async (data) => {
   data.slug = await generateSlug(data.name, data.slug, Collection);
   return collectionRepo.create(data);
 };

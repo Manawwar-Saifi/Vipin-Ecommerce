@@ -15,7 +15,7 @@
  *   - Client listens for 'notification' event
  */
 
-export function initializeGateway(server) {
+export function initializeGateway(_server) {
   // TODO: Install socket.io and implement
   // import { Server } from 'socket.io';
   // const io = new Server(server, { cors: { origin: env.corsOrigins } });
@@ -23,7 +23,7 @@ export function initializeGateway(server) {
   console.log('ℹ Notification gateway: REST polling mode (Socket.io not configured)');
 }
 
-export function pushToUser(userId, notification) {
+export function pushToUser(_userId, _notification) {
   // TODO: io.to(`user:${userId}`).emit('notification', notification);
   // For now, this is a no-op. Notifications are stored in DB
   // and fetched via REST API.

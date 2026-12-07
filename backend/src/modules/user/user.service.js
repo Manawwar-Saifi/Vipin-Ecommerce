@@ -99,7 +99,7 @@ export const createStaff = async (data, createdBy) => {
   return staffUser;
 };
 
-export const updateStaffPermissions = async (staffId, permissions, requestingUser) => {
+export const updateStaffPermissions = async (staffId, permissions) => {
   const staff = await userRepo.findById(staffId);
   if (!staff) throw ApiError.notFound('Staff member not found');
 
@@ -111,13 +111,17 @@ export const updateStaffPermissions = async (staffId, permissions, requestingUse
   return userRepo.updatePermissions(staffId, permissions);
 };
 
-export const updateStaffRole = async (staffId, role, requestingUser) => {
+export const updateStaffRole = async (staffId, role) => {
   const staff = await userRepo.findById(staffId);
   if (!staff) throw ApiError.notFound('Staff member not found');
 
   // Cannot change super_admin or admin roles through this endpoint
   if ([ROLES.SUPER_ADMIN, ROLES.ADMIN].includes(staff.role)) {
     throw ApiError.forbidden('Cannot change admin role through this endpoint');
+  }
+  // …nor turn a customer into staff (create a staff account for that)
+  if (![ROLES.SUB_ADMIN, ROLES.EDITOR].includes(staff.role)) {
+    throw ApiError.badRequest('Can only change the role of sub_admin or editor staff');
   }
 
   return userRepo.updateRole(staffId, role);

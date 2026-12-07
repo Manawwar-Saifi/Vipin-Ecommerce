@@ -4,7 +4,6 @@
  */
 
 import mongoose from 'mongoose';
-import env from '../config/env.js';
 import testMongoUri from './testDb.js';
 import app from '../../app.js';
 
@@ -12,7 +11,7 @@ const BASE = 'http://localhost:5056/api/v1';
 let server;
 let customerToken = '', adminToken = '', customerId = '';
 let productId = '', product2Id = '', categoryId = '';
-let orderId = '', deliveredOrderId = '';
+let deliveredOrderId = '';
 let reviewId = '', returnId = '', notifId = '';
 
 const csrfOf = (t) => {

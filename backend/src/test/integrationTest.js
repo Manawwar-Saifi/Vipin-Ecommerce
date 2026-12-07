@@ -5,7 +5,6 @@
  */
 
 import mongoose from 'mongoose';
-import env from '../config/env.js';
 import testMongoUri from './testDb.js';
 import app from '../../app.js';
 
@@ -14,7 +13,7 @@ let server;
 let adminToken = '', customerToken = '', customerId = '';
 let categoryId = '', brandId = '', productId = '', productSlug = '';
 let cartItemId = '', orderId = '', orderNumber = '';
-let couponId = '', bannerId = '', pageId = '', collectionId = '';
+let collectionId = '';
 let reviewId = '', returnId = '';
 
 const csrfOf = (t) => {
@@ -174,7 +173,6 @@ async function run() {
     code: 'SAVE10', type: 'percentage', value: 10, minOrderAmount: 5000, maxDiscountAmount: 15000,
   }, adminToken);
   assert(coupon.status === 201, 'Create coupon');
-  couponId = coupon.data.data?._id;
 
   const validateCoupon = await req('POST', '/coupons/validate', { code: 'SAVE10' }, customerToken);
   assert(validateCoupon.status === 200 && validateCoupon.data.data?.discountAmount > 0, 'Validate coupon');
@@ -292,14 +290,12 @@ async function run() {
 
   const banner = await req('POST', '/banners', { title: 'Summer Sale', position: 'hero' }, adminToken);
   assert(banner.status === 201, 'Create banner');
-  bannerId = banner.data.data?._id;
 
   const banners = await req('GET', '/banners');
   assert(banners.status === 200, 'Get active banners (public)');
 
   const page = await req('POST', '/pages', { title: 'About Us', content: '<h1>About</h1>', isPublished: true }, adminToken);
   assert(page.status === 201, 'Create page');
-  pageId = page.data.data?._id;
 
   const pageBySlug = await req('GET', '/pages/slug/about-us');
   assert(pageBySlug.status === 200, 'Get page by slug');

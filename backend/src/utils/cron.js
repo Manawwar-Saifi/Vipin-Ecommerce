@@ -6,7 +6,6 @@ import User from '../modules/auth/auth.model.js';
 import Order from '../modules/order/order.model.js';
 import { cancelOrder } from '../modules/order/order.service.js';
 import { sendAbandonedCartEmail } from './email.js';
-import { STOCK } from '../constants/index.js';
 
 /**
  * Scheduled background jobs (node-cron).

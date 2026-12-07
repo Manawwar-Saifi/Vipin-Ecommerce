@@ -31,7 +31,9 @@ test.describe('Payment Flow', () => {
     // Payment method options should be visible
     await expect(page.locator('text=Cash on Delivery').first()).toBeVisible();
     await expect(page.locator('text=Razorpay').first()).toBeVisible();
-    await expect(page.locator('text=Credit/Debit Card').first()).toBeVisible();
+    // Cards are paid through Razorpay; there's no separate Stripe card form
+    await expect(page.locator('text=UPI, Cards, Net Banking, Wallets').first()).toBeVisible();
+    await expect(page.locator('text=Credit/Debit Card')).toHaveCount(0);
   });
 
   test('should select Razorpay payment method', async ({ page }) => {

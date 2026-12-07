@@ -83,20 +83,12 @@ export const createStaff = asyncHandler(async (req, res) => {
 });
 
 export const updateStaffPermissions = asyncHandler(async (req, res) => {
-  const staff = await userService.updateStaffPermissions(
-    req.params.id,
-    req.body.permissions,
-    req.user
-  );
+  const staff = await userService.updateStaffPermissions(req.params.id, req.body.permissions);
   res.status(200).json(ApiResponse.ok(staff, 'Permissions updated'));
 });
 
 export const updateStaffRole = asyncHandler(async (req, res) => {
-  const staff = await userService.updateStaffRole(
-    req.params.id,
-    req.body.role,
-    req.user
-  );
+  const staff = await userService.updateStaffRole(req.params.id, req.body.role);
   res.status(200).json(ApiResponse.ok(staff, 'Role updated'));
 });
 

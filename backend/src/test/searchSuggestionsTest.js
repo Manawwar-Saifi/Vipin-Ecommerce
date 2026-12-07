@@ -5,7 +5,6 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
 import mongoose from 'mongoose';
-import env from '../config/env.js';
 import testMongoUri from './testDb.js';
 import { findSuggestions } from '../modules/product/product.repository.js';
 import Product from '../modules/product/product.model.js';

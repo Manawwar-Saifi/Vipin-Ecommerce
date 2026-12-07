@@ -127,7 +127,7 @@ export async function save(providerId, { creds, enabled = true }, userId) {
 
   const encryptedCreds = encrypt(merged);
 
-  const record = await repo.upsert(providerId, {
+  await repo.upsert(providerId, {
     enabled,
     encryptedCreds,
     updatedBy: userId || null,

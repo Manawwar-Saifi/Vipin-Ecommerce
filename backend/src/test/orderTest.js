@@ -4,7 +4,6 @@
  */
 
 import mongoose from 'mongoose';
-import env from '../config/env.js';
 import testMongoUri from './testDb.js';
 import app from '../../app.js';
 
@@ -13,7 +12,6 @@ let server;
 let customerToken = '', adminToken = '';
 let productId = '', product2Id = '', categoryId = '';
 let orderId = '', orderNumber = '';
-let shippingId = '';
 
 const csrfOf = (t) => {
   try { return JSON.parse(Buffer.from(t.split('.')[1], 'base64url').toString()).csrf || ''; } catch { return ''; }
@@ -78,7 +76,6 @@ async function runTests() {
     estimatedDays: { min: 5, max: 7 },
   }, adminToken);
   assert(sh1.status === 201, 'Create standard shipping');
-  shippingId = sh1.data.data?._id;
 
   const sh2 = await request('POST', '/shipping', {
     name: 'Express Shipping', type: 'express',

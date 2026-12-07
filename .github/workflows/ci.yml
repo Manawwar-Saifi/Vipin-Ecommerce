@@ -32,8 +32,8 @@ jobs:
         run: npm install
         working-directory: ./frontend
 
-      - name: Run backend lint (if available)
-        run: npx eslint . --max-warnings 0 || true
+      - name: Run backend lint
+        run: npm run lint -- --max-warnings 0
         working-directory: ./backend
 
       - name: Run frontend lint
@@ -131,10 +131,90 @@ jobs:
         run: npm install
         working-directory: ./frontend
 
+      # Fails the build on high/critical advisories in what ships to users
+      # (dev-only tooling such as nodemon is reported by `npm audit` locally)
       - name: Run backend security audit
-        run: npm audit --audit-level=moderate || true
+        run: npm audit --omit=dev --audit-level=high
         working-directory: ./backend
 
       - name: Run frontend security audit
-        run: npm audit --audit-level=moderate || true
+        run: npm audit --omit=dev --audit-level=high
         working-directory: ./frontend
+
+  e2e:
+    name: End-to-end (Playwright)
+    needs: lint
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:6
+        ports:
+          - 27017:27017
+    env:
+      MONGO_URI: mongodb://localhost:27017/budswiser-e2e-test
+      NODE_ENV: development
+      DISABLE_CRON: 'true'
+      JWT_ACCESS_SECRET: test-access-secret-do-not-use-in-production
+      JWT_REFRESH_SECRET: test-refresh-secret-do-not-use-in-production
+      COOKIE_SECRET: test-cookie-secret-do-not-use-in-production
+      INTEGRATIONS_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      CORS_ORIGINS: http://localhost:5173
+      # The suite signs in and registers many times from one IP
+      RATE_LIMIT_MAX: '1000000'
+      AUTH_RATE_LIMIT_MAX: '1000000'
+      VITE_API_URL: http://localhost:5000/api/v1
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: '**/package-lock.json'
+
+      - name: Install backend dependencies
+        run: npm install
+        working-directory: ./backend
+
+      - name: Seed admin and store data
+        run: |
+          npm run seed:admin
+          npm run seed:data
+        env:
+          SEED_ADMIN_PASSWORD: Admin@123456
+        working-directory: ./backend
+
+      - name: Start backend
+        run: |
+          nohup node server.js > backend.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:5000/api/v1/health > /dev/null && exit 0
+            sleep 1
+          done
+          echo "Backend did not start:"; cat backend.log; exit 1
+        working-directory: ./backend
+
+      - name: Install frontend dependencies
+        run: npm install
+        working-directory: ./frontend
+
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+        working-directory: ./frontend
+
+      - name: Run e2e tests
+        run: npx playwright test
+        working-directory: ./frontend
+
+      - name: Upload Playwright report and backend log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: |
+            frontend/playwright-report
+            frontend/test-results
+            backend/backend.log
+          retention-days: 7

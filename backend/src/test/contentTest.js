@@ -4,7 +4,6 @@
  */
 
 import mongoose from 'mongoose';
-import env from '../config/env.js';
 import testMongoUri from './testDb.js';
 import app from '../../app.js';
 

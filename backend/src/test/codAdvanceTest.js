@@ -6,12 +6,10 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
 import mongoose from 'mongoose';
-import env from '../config/env.js';
 import testMongoUri from './testDb.js';
 import Settings from '../modules/settings/settings.model.js';
-import Order from '../modules/order/order.model.js';
 import { placeOrder } from '../modules/order/order.service.js';
-import { createCODAdvanceIntent, confirmCODAdvance } from '../modules/payment/payment.service.js';
+import { createCODAdvanceIntent } from '../modules/payment/payment.service.js';
 import * as cartRepo from '../modules/cart/cart.repository.js';
 import User from '../modules/auth/auth.model.js';
 import Product from '../modules/product/product.model.js';
