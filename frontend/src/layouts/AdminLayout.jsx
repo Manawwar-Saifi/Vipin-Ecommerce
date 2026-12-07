@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, Suspense } from 'react';
 import toast from 'react-hot-toast';
-import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
+import { Outlet, Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import ErrorBoundary from '../components/ErrorBoundary';
 import PageLoader from '../components/PageLoader';
 import { ThemeProvider } from '@mui/material/styles';
@@ -41,6 +41,7 @@ import {
 } from '@mui/icons-material';
 import muiTheme from '../lib/muiTheme';
 import useAuthStore from '../store/authStore';
+import { canOpenAdminPage } from '../lib/permissions';
 
 const DRAWER_FULL = 240;
 const DRAWER_MINI = 64;
@@ -140,6 +141,21 @@ function useIdleSignOut(onIdle) {
   }, []);
 }
 
+/** Shown instead of a page the signed-in staff member isn't allowed to use */
+function NoAccess({ hasAnyPage }) {
+  return (
+    <Box sx={{ textAlign: 'center', py: 8, px: 2 }}>
+      <Typography sx={{ fontSize: 20, fontWeight: 600, mb: 1 }}>You don't have access to this page</Typography>
+      <Typography sx={{ fontSize: 14, color: 'text.secondary', mb: 3 }}>
+        {hasAnyPage
+          ? 'Pick a section from the menu, or ask an admin to give you access.'
+          : "Your account doesn't have any admin permissions yet. Ask an admin to grant them."}
+      </Typography>
+      <Link to="/admin/profile" style={{ color: '#1e88ff', fontSize: 14 }}>Go to my profile</Link>
+    </Box>
+  );
+}
+
 export default function AdminLayout() {
   const { user, logout } = useAuthStore();
   const location = useLocation();
@@ -161,6 +177,17 @@ export default function AdminLayout() {
     navigate('/login', { replace: true, state: { from: location } });
   });
   const drawerWidth = collapsed ? DRAWER_MINI : DRAWER_FULL;
+
+  // Only show sections this staff member can actually use
+  const navSections = NAV_SECTIONS
+    .map((section) => ({
+      ...section,
+      items: section.items.filter((item) => canOpenAdminPage(user, item.path)),
+    }))
+    .filter((section) => section.items.length > 0);
+  const firstAllowedPage = navSections[0]?.items[0]?.path;
+  const pageAllowed = canOpenAdminPage(user, location.pathname);
+  const isDashboard = location.pathname.replace(/\/+$/, '') === '/admin';
 
   const isActive = (path) =>
     path === '/admin' ? location.pathname === '/admin' : location.pathname.startsWith(path);
@@ -228,7 +255,7 @@ export default function AdminLayout() {
 
       {/* Navigation */}
       <List sx={{ flex: 1, px: 0.5, py: 0.5, overflowY: 'auto', overflowX: 'hidden' }}>
-        {NAV_SECTIONS.map((section) => (
+        {navSections.map((section) => (
           <Box key={section.label || 'main'}>
             {section.label && !collapsed && (
               <Box sx={{ px: 2, pt: 1.5, pb: 0.5 }}>
@@ -326,7 +353,7 @@ export default function AdminLayout() {
               </Box>
             </Box>
             <List sx={{ flex: 1, px: 0.5, py: 0.5, overflowY: 'auto' }}>
-              {NAV_SECTIONS.map((section) => (
+              {navSections.map((section) => (
                 <Box key={section.label || 'main'}>
                   {section.label && (
                     <Box sx={{ px: 2, pt: 1.5, pb: 0.5 }}>
@@ -411,7 +438,14 @@ export default function AdminLayout() {
           <Box sx={{ flex: 1, p: { xs: 2, md: 2.5 }, maxWidth: 1200, mx: 'auto', width: '100%' }}>
             <ErrorBoundary resetKey={location.pathname}>
               <Suspense fallback={<PageLoader />}>
-                <Outlet />
+                {pageAllowed ? (
+                  <Outlet />
+                ) : isDashboard && firstAllowedPage ? (
+                  // No dashboard permission: open the first page they can use
+                  <Navigate to={firstAllowedPage} replace />
+                ) : (
+                  <NoAccess hasAnyPage={!!firstAllowedPage} />
+                )}
               </Suspense>
             </ErrorBoundary>
           </Box>
