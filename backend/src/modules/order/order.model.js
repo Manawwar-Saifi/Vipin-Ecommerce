@@ -141,6 +141,29 @@ const orderSchema = new mongoose.Schema(
     ],
 
     // Cancellation / Refund
+    // Gateway refunds, one entry per attempt (see payment/refund.service.js).
+    // refundAmount below = sum of entries that aren't 'failed'.
+    refunds: [
+      {
+        key: { type: String, required: true },        // our idempotency key
+        provider: { type: String, default: '' },      // razorpay | stripe
+        paymentId: { type: String, default: '' },     // gateway payment refunded
+        target: { type: String, enum: ['full', 'cod_advance'], default: 'full' },
+        amount: { type: Number, required: true },     // rupees
+        amountPaise: { type: Number, required: true },
+        status: { type: String, enum: ['pending', 'processed', 'failed'], default: 'pending' },
+        gatewayRefundId: { type: String, default: '' },
+        reason: { type: String, default: '' },
+        error: { type: String, default: '' },
+        source: {
+          type: String,
+          enum: ['cancellation', 'return', 'late_payment', 'manual'],
+          default: 'manual',
+        },
+        initiatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
     refundAmount: { type: Number, default: 0 },
     refundReason: { type: String, default: '' },
     refundedAt: { type: Date, default: null },

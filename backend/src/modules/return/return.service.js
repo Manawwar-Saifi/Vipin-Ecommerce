@@ -3,6 +3,17 @@ import { RETURN_STATUS, ORDER_STATUS } from '../../constants/index.js';
 import Order from '../order/order.model.js';
 import * as inventoryService from '../product/inventory.service.js';
 import * as returnRepo from './return.repository.js';
+import { refundOrder } from '../payment/refund.service.js';
+
+/** One line for the return's history describing where the money went */
+function describeRefund(r) {
+  const parts = [];
+  if (r.amount > 0) parts.push(`₹${r.amount} refunded via gateway (${r.status})`);
+  if (r.status === 'failed') parts.push(`gateway refund failed: ${r.error} — retry from the order page`);
+  if (r.status === 'conflict') parts.push('another refund for this order was in progress — check the order');
+  if (r.manualAmount > 0) parts.push(`₹${r.manualAmount} to refund manually`);
+  return parts.join('; ') || 'No refund was due';
+}
 
 const VALID_TRANSITIONS = {
   [RETURN_STATUS.REQUESTED]: [RETURN_STATUS.APPROVED, RETURN_STATUS.REJECTED],
@@ -106,9 +117,9 @@ export const updateStatus = async (returnId, { status, note, refundAmount }, adm
     ret.refundAmount = amount;
   }
 
-  // On completion: restore stock + update order.
-  // NOTE: the refund itself is not sent to the payment gateway — the admin
-  // issues it from the Razorpay dashboard; this records the amount.
+  // On completion: restore stock, mark the order returned, and send the
+  // refund back through the gateway the customer paid with.
+  let refund = null;
   if (status === RETURN_STATUS.COMPLETED) {
     for (const item of ret.items) {
       await inventoryService.releaseStock(item.product, item.variant || null, item.quantity);
@@ -117,12 +128,40 @@ export const updateStatus = async (returnId, { status, note, refundAmount }, adm
     if (order) {
       order.orderStatus = ORDER_STATUS.RETURNED;
       order.statusHistory.push({ status: ORDER_STATUS.RETURNED, note: 'Return completed', updatedBy: adminId });
-      order.refundAmount = ret.refundAmount;
-      order.refundedAt = new Date();
       await order.save();
+
+      if (ret.refundAmount > 0) {
+        refund = await refundOrder(order._id, {
+          amount: ret.refundAmount,
+          reason: `Return ${ret._id} completed`,
+          source: 'return',
+          initiatedBy: adminId,
+        });
+        ret.statusHistory.push({ status, note: describeRefund(refund), updatedBy: adminId });
+
+        // Cash orders (or the part above what was paid online) are refunded
+        // by hand — record it so the order shows the full refunded amount
+        if (refund.manualAmount > 0) {
+          await Order.updateOne(
+            { _id: order._id },
+            {
+              $inc: { refundAmount: refund.manualAmount },
+              $set: { refundedAt: new Date() },
+              $push: {
+                statusHistory: {
+                  status: ORDER_STATUS.RETURNED,
+                  note: `Refund ₹${refund.manualAmount} to the customer manually (cash / UPI / bank transfer)`,
+                  updatedBy: adminId,
+                },
+              },
+            }
+          );
+        }
+      }
     }
   }
 
   await returnRepo.save(ret);
-  return ret;
+  // `refund` tells the admin UI what happened to the money
+  return refund ? Object.assign(ret.toJSON(), { refund }) : ret;
 };

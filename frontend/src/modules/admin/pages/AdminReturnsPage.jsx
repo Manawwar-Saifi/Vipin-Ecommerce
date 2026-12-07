@@ -26,6 +26,22 @@ const NEXT_STATUSES = {
 
 const ALL_STATUSES = Object.keys(STATUS_COLORS);
 
+const fmt = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
+
+/** Toast for what happened to the money when a return is completed */
+function announceRefund(refund) {
+  if (refund.status === 'failed') {
+    toast.error(`Return completed, but the refund failed: ${refund.error}. Retry it from the order page.`, { duration: 8000 });
+  } else if (refund.status === 'conflict') {
+    toast.error('Return completed, but another refund was in progress — check the order page.', { duration: 8000 });
+  } else if (refund.amount > 0) {
+    toast.success(`Return completed — ${fmt(refund.amount)} refunded to the customer.`);
+  }
+  if (refund.manualAmount > 0) {
+    toast(`Refund ${fmt(refund.manualAmount)} to the customer manually (cash / UPI / bank transfer).`, { duration: 10000, icon: 'ℹ️' });
+  }
+}
+
 export default function AdminReturnsPage() {
   const qc = useQueryClient();
   const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 10 });
@@ -49,12 +65,17 @@ export default function AdminReturnsPage() {
 
   const updateMut = useMutation({
     mutationFn: ({ id, data }) => adminApi.updateReturnStatusApi(id, data),
-    onSuccess: () => {
+    onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ['admin', 'returns'] });
-      toast.success('Return status updated');
+      qc.invalidateQueries({ queryKey: ['admin', 'orders'] });
+      qc.invalidateQueries({ queryKey: ['admin', 'order'] });
+      const refund = res.data?.data?.refund;
+      if (refund) announceRefund(refund);
+      else toast.success('Return status updated');
       setUpdateDialog(null);
       setNewStatus('');
       setAdminNote('');
+      setRefundAmount('');
     },
     onError: (err) => toast.error(err.response?.data?.message || 'Failed'),
   });
@@ -63,6 +84,7 @@ export default function AdminReturnsPage() {
     setUpdateDialog(row);
     setNewStatus('');
     setAdminNote('');
+    setRefundAmount(row.refundAmount ? String(row.refundAmount) : '');
   };
 
   const rows = data?.data || [];
@@ -144,7 +166,7 @@ export default function AdminReturnsPage() {
             value={adminNote} onChange={(e) => setAdminNote(e.target.value)} />
           {newStatus === 'completed' && (
             <TextField fullWidth type="number" label="Refund amount (₹)" sx={{ mt: 2 }}
-              helperText="Recorded on the order. Issue the actual refund from the Razorpay dashboard."
+              helperText="Sent back automatically through Razorpay/Stripe for online payments. Anything paid in cash is shown as a manual refund."
               value={refundAmount} onChange={(e) => setRefundAmount(e.target.value)} />
           )}
         </DialogContent>

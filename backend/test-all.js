@@ -53,6 +53,7 @@ const testSuites = [
   { name: 'Reports', script: 'node src/test/reportsTest.js', needsDB: false },
   { name: 'COD Advance', script: 'node src/test/codAdvanceTest.js', needsDB: false },
   { name: 'Search Suggestions', script: 'node src/test/searchSuggestionsTest.js', needsDB: false },
+  { name: 'Refunds', script: 'node src/test/refundTest.js', needsDB: false },
 ];
 
 let passed = 0;

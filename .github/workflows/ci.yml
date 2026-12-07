@@ -97,6 +97,7 @@ jobs:
           node src/test/reportsTest.js
           node src/test/searchSuggestionsTest.js
           node src/test/codAdvanceTest.js
+          node src/test/refundTest.js
         working-directory: ./backend
 
       - name: Install frontend dependencies

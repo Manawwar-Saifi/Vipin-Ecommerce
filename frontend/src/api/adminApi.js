@@ -20,6 +20,7 @@ export const deleteProductApi = (id) => api.delete(`/products/${id}`);
 export const getAllOrdersApi = (params) => api.get('/orders', { params });
 export const getOrderApi = (id) => api.get(`/orders/${id}`);
 export const updateOrderStatusApi = (id, data) => api.put(`/orders/${id}/status`, data);
+export const refundOrderApi = (id, data) => api.post(`/orders/${id}/refund`, data);
 
 // ── Admin Users ─────────────────────────────────────────────────────
 export const getCustomersApi = (params) => api.get('/users/customers', { params });

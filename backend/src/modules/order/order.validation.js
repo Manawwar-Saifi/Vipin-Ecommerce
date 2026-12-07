@@ -41,6 +41,15 @@ export const cancelOrderSchema = z.object({
   }),
 });
 
+export const refundOrderSchema = z.object({
+  params: z.object({ id: z.string() }),
+  body: z.object({
+    // rupees; leave out to refund everything still refundable
+    amount: z.coerce.number().positive('Amount must be more than 0').max(10_000_000).optional(),
+    reason: z.string().trim().min(3, 'Give a reason for the refund').max(300),
+  }),
+});
+
 export const addNoteSchema = z.object({
   params: z.object({ id: z.string() }),
   body: z.object({

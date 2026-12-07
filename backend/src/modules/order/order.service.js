@@ -5,7 +5,8 @@ import { ORDER_STATUS, PAYMENT_STATUS, PAYMENT_METHOD, COUPON_TYPE } from '../..
 import Product from '../product/product.model.js';
 import User from '../auth/auth.model.js';
 import Settings from '../settings/settings.model.js';
-import { getRazorpay, getRazorpayCreds } from '../../config/razorpay.js';
+import Order from './order.model.js';
+import { refundOrder, gatewayPaymentOf } from '../payment/refund.service.js';
 import * as orderRepo from './order.repository.js';
 import * as cartService from '../cart/cart.service.js';
 import * as cartRepo from '../cart/cart.repository.js';
@@ -379,9 +380,8 @@ export const cancelOrder = async (orderId, reason, cancelledBy, userId) => {
     );
   }
 
-  // A fully-paid online order needs a refund — there is no automated refund
-  // flow yet, so customers must go through support (an admin can cancel it
-  // and refund it manually from the gateway dashboard).
+  // A paid online order can only be cancelled by staff (they decide on the
+  // refund); customers are pointed to support.
   const paidOnline =
     order.paymentMethod !== PAYMENT_METHOD.COD && order.paymentStatus === PAYMENT_STATUS.PAID;
   if (paidOnline && isCustomer) {
@@ -390,47 +390,35 @@ export const cancelOrder = async (orderId, reason, cancelledBy, userId) => {
     );
   }
 
-  order.orderStatus = ORDER_STATUS.CANCELLED;
-  order.cancelReason = reason;
-  order.cancelledAt = new Date();
-  order.cancelledBy = cancelledBy;
-  order.statusHistory.push({
-    status: ORDER_STATUS.CANCELLED,
-    note: `Cancelled by ${cancelledBy}: ${reason}`,
-    updatedBy: userId,
-  });
-  if (paidOnline) {
-    order.statusHistory.push({
-      status: ORDER_STATUS.CANCELLED,
-      note: 'Order was paid online — refund required (process it in the payment gateway)',
-      updatedBy: userId,
-    });
+  // Claim the cancellation atomically: only one request can move the order
+  // out of a cancellable status, so two parallel cancels can't both release
+  // stock or both trigger a refund.
+  const claimed = await Order.findOneAndUpdate(
+    { _id: order._id, orderStatus: { $in: cancellable } },
+    {
+      $set: {
+        orderStatus: ORDER_STATUS.CANCELLED,
+        cancelReason: reason,
+        cancelledAt: new Date(),
+        cancelledBy,
+      },
+      $push: {
+        statusHistory: {
+          status: ORDER_STATUS.CANCELLED,
+          note: `Cancelled by ${cancelledBy}: ${reason}`,
+          updatedBy: userId || undefined,
+        },
+      },
+    },
+    { returnDocument: 'after' }
+  );
+  if (!claimed) {
+    throw ApiError.conflict('This order was just cancelled or updated. Refresh and try again.');
   }
 
   // Release stock
-  for (const item of order.items) {
+  for (const item of claimed.items) {
     await inventoryService.releaseStock(item.product, item.variant, item.quantity);
-  }
-
-  // Refund COD advance if paid
-  if (order.paymentMethod === PAYMENT_METHOD.COD && order.codAdvance?.paid && order.codAdvance.paymentId) {
-    try {
-      const rzp = await getRazorpay();
-      const rzpCreds = await getRazorpayCreds();
-      if (rzp && rzpCreds?.keySecret) {
-        const advanceAmountPaise = Math.round(Number(order.codAdvance.amount) * 100);
-        await rzp.refunds.create({
-          payment_id: order.codAdvance.paymentId,
-          amount: advanceAmountPaise,
-          notes: { orderId: order._id.toString(), orderNumber: order.orderNumber, reason: 'COD order cancelled' },
-        });
-        order.codAdvance.paymentId = `${order.codAdvance.paymentId}:refunded`;
-      }
-    } catch (err) {
-      // Log but don't fail cancellation — refund can be processed manually
-      // eslint-disable-next-line no-console
-      console.error('[order] COD advance refund failed:', err.message);
-    }
   }
 
   // Decrement sold count
@@ -440,8 +428,6 @@ export const cancelOrder = async (orderId, reason, cancelledBy, userId) => {
     });
   }
 
-  await orderRepo.save(order);
-
   // Release coupon usage so a cancelled order doesn't consume the customer's use
   if (order.coupon?.code) {
     couponService
@@ -449,10 +435,27 @@ export const cancelOrder = async (orderId, reason, cancelledBy, userId) => {
       .catch((err) => console.error('[order] coupon release failed:', err.message));
   }
 
-  // Notify the customer
-  notifyUser(ownerIdOf(order), (user) => sendOrderCancelledEmail(order, user), 'cancelled');
+  // Money already taken (online payment or COD advance) goes back
+  // automatically. A failed refund is recorded on the order for an admin to
+  // retry — it never blocks the cancellation itself.
+  if (gatewayPaymentOf(claimed)) {
+    try {
+      await refundOrder(claimed._id, {
+        reason: `Order cancelled: ${reason}`,
+        source: 'cancellation',
+        initiatedBy: isCustomer ? null : userId,
+      });
+    } catch (err) {
+      console.error('[order] refund after cancel failed:', err.message);
+    }
+  }
 
-  return order;
+  const cancelled = await orderRepo.findById(claimed._id);
+
+  // Notify the customer
+  notifyUser(ownerIdOf(cancelled), (user) => sendOrderCancelledEmail(cancelled, user), 'cancelled');
+
+  return cancelled;
 };
 
 // ── Add Admin Note ──────────────────────────────────────────────────

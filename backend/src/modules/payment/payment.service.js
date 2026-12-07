@@ -5,6 +5,7 @@ import { getRazorpay, getRazorpayCreds } from '../../config/razorpay.js';
 import { getStripe, getStripeCreds } from '../../config/stripe.js';
 import Order from '../order/order.model.js';
 import * as paymentRepo from './payment.repository.js';
+import { refundIfCancelled } from './refund.service.js';
 
 /**
  * Payment service — Razorpay + Stripe + COD.
@@ -64,7 +65,15 @@ const assertRazorpayOrderBelongsTo = async (order, razorpayOrderId, type) => {
 };
 
 const CANCELLED_PAYMENT_NOTE =
-  'Payment received after the order was cancelled — refund required';
+  'Payment received after the order was cancelled — refunding it automatically';
+
+// Payment already recorded (a later refund must not be overwritten by a
+// duplicate confirmation or webhook)
+const SETTLED_STATUSES = [
+  PAYMENT_STATUS.PAID,
+  PAYMENT_STATUS.PARTIALLY_REFUNDED,
+  PAYMENT_STATUS.REFUNDED,
+];
 
 // ── Create Payment Intent ───────────────────────────────────────────
 export const createPaymentIntent = async (orderId, userId) => {
@@ -177,8 +186,8 @@ export const confirmPayment = async (body, userId) => {
   if (!order) throw ApiError.notFound('Order not found');
   if (userId) ensureOwnership(order, userId);
 
-  // Idempotent: if already paid, just return current state
-  if (order.paymentStatus === PAYMENT_STATUS.PAID) {
+  // Idempotent: if already paid (or since refunded), return current state
+  if (SETTLED_STATUSES.includes(order.paymentStatus)) {
     const existing = await paymentRepo.findByOrder(orderId);
     return { order, payment: existing };
   }
@@ -259,6 +268,11 @@ export const confirmPayment = async (body, userId) => {
     });
   }
 
+  // Paid for an order that was cancelled meanwhile → send the money back
+  if (await refundIfCancelled(order)) {
+    return { order: await Order.findById(order._id), payment: await paymentRepo.findByOrder(orderId) };
+  }
+
   return { order, payment };
 };
 
@@ -285,7 +299,7 @@ export const handleRazorpayWebhook = async (rawBody, signatureHeader) => {
     const rzpOrderId = event.payload?.payment?.entity?.order_id || event.payload?.order?.entity?.id;
     const rzpPaymentId = event.payload?.payment?.entity?.id;
     const payment = rzpOrderId ? await paymentRepo.findByRzpOrderId(rzpOrderId) : null;
-    if (payment && payment.status !== PAYMENT_STATUS.PAID) {
+    if (payment && !SETTLED_STATUSES.includes(payment.status)) {
       const order = await Order.findById(payment.order);
       const isCodAdvance = payment.metadata?.type === 'cod_advance';
 
@@ -296,9 +310,12 @@ export const handleRazorpayWebhook = async (rawBody, signatureHeader) => {
           order.codAdvance.paid = true;
           order.codAdvance.paidAt = new Date();
           if (rzpPaymentId) order.codAdvance.paymentId = rzpPaymentId;
+          if (order.orderStatus === 'cancelled') {
+            order.statusHistory.push({ status: 'cancelled', note: CANCELLED_PAYMENT_NOTE });
+          }
           await order.save();
         }
-      } else if (order && order.paymentStatus !== PAYMENT_STATUS.PAID) {
+      } else if (order && !SETTLED_STATUSES.includes(order.paymentStatus)) {
         order.paymentStatus = PAYMENT_STATUS.PAID;
         order.paidAt = new Date();
         if (rzpPaymentId) order.paymentId = rzpPaymentId;
@@ -313,6 +330,9 @@ export const handleRazorpayWebhook = async (rawBody, signatureHeader) => {
       payment.status = PAYMENT_STATUS.PAID;
       payment.metadata = { ...(payment.metadata || {}), webhook: event };
       await paymentRepo.save(payment);
+
+      // Paid for a cancelled order → refund (after the payment record is saved)
+      await refundIfCancelled(order);
     }
   }
 
@@ -338,7 +358,7 @@ export const handleStripeWebhook = async (rawBody, signatureHeader) => {
       const order = await Order.findById(orderId);
       const paidEnough =
         order && intent.amount_received >= Math.round(Number(order.total) * 100);
-      if (order && paidEnough && order.paymentStatus !== PAYMENT_STATUS.PAID) {
+      if (order && paidEnough && !SETTLED_STATUSES.includes(order.paymentStatus)) {
         order.paymentStatus = PAYMENT_STATUS.PAID;
         order.paymentId = intent.id;
         order.paidAt = new Date();
@@ -357,6 +377,7 @@ export const handleStripeWebhook = async (rawBody, signatureHeader) => {
         payment.metadata = { ...(payment.metadata || {}), webhook: event.type };
         await paymentRepo.save(payment);
       }
+      await refundIfCancelled(order);
     }
   }
 
@@ -492,6 +513,11 @@ export const confirmCODAdvance = async (body, userId) => {
       codAdvanceConfirmed: true,
     };
     await paymentRepo.save(payment);
+  }
+
+  // Advance paid for an order that was cancelled meanwhile → refund it
+  if (await refundIfCancelled(order)) {
+    return { order: await Order.findById(order._id), payment: await paymentRepo.findByOrder(order._id) };
   }
 
   return { order, payment };

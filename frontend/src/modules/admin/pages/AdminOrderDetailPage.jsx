@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Box, Paper, Typography, Button, Chip, Divider, IconButton,
   Avatar, Select, MenuItem, FormControl, TextField,
+  Dialog, DialogTitle, DialogContent, DialogActions,
 } from '@mui/material';
 import {
   ArrowBack as BackIcon,
@@ -13,12 +14,15 @@ import {
   LocationOn as AddressIcon,
   Edit as EditIcon,
   CheckCircle as CheckIcon,
+  Undo as RefundIcon,
 } from '@mui/icons-material';
 import { useState } from 'react';
 import toast from 'react-hot-toast';
 import dayjs from 'dayjs';
 import * as adminApi from '../../../api/adminApi';
 import ConfirmDialog from '../../../components/ConfirmDialog';
+import useAuthStore from '../../../store/authStore';
+import { can } from '../../../lib/permissions';
 
 const STATUS_STYLES = {
   pending: { bg: '#2a2110', color: '#b45309', dot: '#f0b429' },
@@ -36,8 +40,45 @@ const PAYMENT_STYLES = {
   paid: { bg: '#e7f8f0', color: '#0b7a4e', label: 'Paid' },
   pending: { bg: '#2a2110', color: '#b45309', label: 'Payment pending' },
   failed: { bg: '#fdeced', color: '#c01821', label: 'Payment failed' },
+  partially_refunded: { bg: '#fff4e5', color: '#b45309', label: 'Partly refunded' },
   refunded: { bg: '#f2f4f8', color: '#5b6270', label: 'Refunded' },
 };
+
+const REFUND_STATUS_STYLES = {
+  processed: { bg: '#e7f8f0', color: '#0b7a4e', label: 'Refunded' },
+  pending: { bg: '#fff4e5', color: '#b45309', label: 'In progress' },
+  failed: { bg: '#fdeced', color: '#c01821', label: 'Failed' },
+};
+
+const REFUND_SOURCES = {
+  cancellation: 'Order cancelled',
+  return: 'Return completed',
+  late_payment: 'Paid after cancellation',
+  manual: 'Manual refund',
+};
+
+/**
+ * What can still go back through Razorpay/Stripe for this order — mirrors
+ * gatewayPaymentOf / refundableAmount in backend refund.service.js. The
+ * backend re-checks it; this only decides whether to offer the button.
+ */
+function refundInfo(order) {
+  const settled = ['paid', 'partially_refunded', 'refunded'];
+  let provider = null;
+  let paid = 0;
+  if (['razorpay', 'stripe'].includes(order.paymentMethod) && order.paymentId && settled.includes(order.paymentStatus)) {
+    provider = order.paymentMethod;
+    paid = order.total;
+  } else if (order.paymentMethod === 'cod' && order.codAdvance?.paid && order.codAdvance.paymentId) {
+    provider = 'razorpay';
+    paid = order.codAdvance.amount;
+  }
+  const claimedPaise = (order.refunds || [])
+    .filter((r) => r.status !== 'failed')
+    .reduce((sum, r) => sum + (r.amountPaise || 0), 0);
+  const leftPaise = Math.max(0, Math.round(paid * 100) - claimedPaise);
+  return { provider, left: leftPaise / 100 };
+}
 
 const NEXT_STATUSES = {
   pending: ['confirmed', 'cancelled'],
@@ -84,6 +125,8 @@ export default function AdminOrderDetailPage() {
   const qc = useQueryClient();
   const [pendingStatus, setPendingStatus] = useState(null);
   const [tracking, setTracking] = useState({ trackingNumber: '', trackingUrl: '' });
+  const [refundForm, setRefundForm] = useState(null); // { amount, reason } while the dialog is open
+  const user = useAuthStore((s) => s.user);
 
   const { data: order, isLoading } = useQuery({
     queryKey: ['admin', 'order', id],
@@ -109,6 +152,20 @@ export default function AdminOrderDetailPage() {
     onError: (err) => toast.error(err.response?.data?.message || 'Failed'),
   });
 
+  const refund = useMutation({
+    mutationFn: ({ amount, reason }) =>
+      adminApi.refundOrderApi(id, { amount: Number(amount), reason: reason.trim() }),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['admin', 'order', id] });
+      qc.invalidateQueries({ queryKey: ['admin', 'orders'] });
+      // A gateway failure still comes back as 200 — the entry shows the error
+      if (res.data?.data?.refund?.status === 'failed') toast.error(res.data.message);
+      else toast.success(res.data?.message || 'Refund sent');
+      setRefundForm(null);
+    },
+    onError: (err) => toast.error(err.response?.data?.message || 'Refund failed'),
+  });
+
   if (isLoading) {
     return (
       <Box sx={{ p: 4, textAlign: 'center' }}>
@@ -128,6 +185,17 @@ export default function AdminOrderDetailPage() {
   const fmt = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
   const handlePrint = () => window.print();
   const nextStatuses = NEXT_STATUSES[order.orderStatus] || [];
+  const refundable = refundInfo(order);
+  // Refunds use the same permission as cancelling (backend: order:delete)
+  const canRefund = can(user, 'order:delete') && refundable.left > 0;
+  const refunds = order.refunds || [];
+  const openRefund = (amount = refundable.left, reason = '') =>
+    setRefundForm({ amount: String(Math.min(amount, refundable.left)), reason });
+  const refundAmountValue = Number(refundForm?.amount);
+  const refundFormValid = refundForm
+    && refundAmountValue > 0
+    && refundAmountValue <= refundable.left
+    && refundForm.reason.trim().length >= 3;
 
   return (
     <>
@@ -255,7 +323,75 @@ export default function AdminOrderDetailPage() {
               </Box>
               <StatusBadge status={order.paymentStatus} type="payment" />
             </Box>
+            {order.refundAmount > 0 && (
+              <Box sx={{ mt: 1, display: 'flex', justifyContent: 'space-between' }}>
+                <Typography sx={{ fontSize: '13px', color: '#5b6270' }}>Refunded</Typography>
+                <Typography sx={{ fontSize: '13px', fontWeight: 600 }}>−{fmt(order.refundAmount)}</Typography>
+              </Box>
+            )}
           </SectionCard>
+
+          {/* Refunds */}
+          {(refunds.length > 0 || canRefund) && (
+            <SectionCard
+              title="Refunds"
+              icon={RefundIcon}
+              action={canRefund && (
+                <Button size="small" variant="outlined" onClick={() => openRefund()}
+                  sx={{ fontSize: '12px', py: 0.3 }}>
+                  Refund
+                </Button>
+              )}
+            >
+              {refunds.length === 0 ? (
+                <Typography sx={{ fontSize: '12px', color: '#6b7280' }}>
+                  No refunds yet. Up to {fmt(refundable.left)} can go back to the customer
+                  through {refundable.provider === 'stripe' ? 'Stripe' : 'Razorpay'}.
+                </Typography>
+              ) : (
+                <Box sx={{ '& > div + div': { borderTop: '1px solid #e5e7eb', pt: 1.5, mt: 1.5 } }}>
+                  {refunds.map((r) => {
+                    const s = REFUND_STATUS_STYLES[r.status] || REFUND_STATUS_STYLES.pending;
+                    return (
+                      <Box key={r.key}>
+                        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                            <Typography sx={{ fontSize: '13px', fontWeight: 600 }}>{fmt(r.amount)}</Typography>
+                            <Box sx={{ px: 1, py: 0.2, borderRadius: 10, bgcolor: s.bg }}>
+                              <Typography sx={{ fontSize: '11px', fontWeight: 500, color: s.color }}>{s.label}</Typography>
+                            </Box>
+                          </Box>
+                          {r.status === 'failed' && canRefund && (
+                            <Button size="small" onClick={() => openRefund(r.amount, r.reason || '')}
+                              sx={{ fontSize: '11px', py: 0.2 }}>
+                              Retry
+                            </Button>
+                          )}
+                        </Box>
+                        <Typography sx={{ fontSize: '11px', color: '#6b7280', mt: 0.3 }}>
+                          {REFUND_SOURCES[r.source] || r.source}
+                          {r.target === 'cod_advance' && ' · COD advance'}
+                          {' · '}{r.provider === 'stripe' ? 'Stripe' : 'Razorpay'}
+                          {' · '}{dayjs(r.createdAt).format('MMM D, YYYY h:mm A')}
+                        </Typography>
+                        {r.reason && (
+                          <Typography sx={{ fontSize: '12px', color: '#5b6270', mt: 0.3 }}>{r.reason}</Typography>
+                        )}
+                        {r.gatewayRefundId && (
+                          <Typography sx={{ fontSize: '11px', color: '#6b7280', fontFamily: 'monospace', mt: 0.3 }}>
+                            {r.gatewayRefundId}
+                          </Typography>
+                        )}
+                        {r.status === 'failed' && r.error && (
+                          <Typography sx={{ fontSize: '12px', color: '#c01821', mt: 0.3 }}>{r.error}</Typography>
+                        )}
+                      </Box>
+                    );
+                  })}
+                </Box>
+              )}
+            </SectionCard>
+          )}
 
           {/* Status Timeline */}
           <SectionCard title="Order timeline" icon={CheckIcon}>
@@ -398,6 +534,37 @@ export default function AdminOrderDetailPage() {
         onConfirm={() => updateStatus.mutate({ status: pendingStatus, ...tracking })}
         onClose={() => setPendingStatus(null)}
       />
+
+      <Dialog open={!!refundForm} onClose={() => !refund.isPending && setRefundForm(null)} maxWidth="xs" fullWidth
+        slotProps={{ paper: { sx: { borderRadius: 2 } } }}>
+        <DialogTitle sx={{ fontSize: '15px', fontWeight: 600, pb: 1 }}>Refund order {order.orderNumber}</DialogTitle>
+        <DialogContent>
+          <Typography sx={{ fontSize: '13px', color: '#5b6270', mb: 2 }}>
+            The money goes back to the customer&apos;s original payment method through{' '}
+            {refundable.provider === 'stripe' ? 'Stripe' : 'Razorpay'}. Up to {fmt(refundable.left)} can be refunded.
+          </Typography>
+          <TextField fullWidth size="small" type="number" label="Amount (₹)" sx={{ mb: 1.5 }}
+            value={refundForm?.amount ?? ''}
+            onChange={(e) => setRefundForm((f) => ({ ...f, amount: e.target.value }))}
+            error={!!refundForm?.amount && (refundAmountValue <= 0 || refundAmountValue > refundable.left)}
+            helperText={refundAmountValue > refundable.left ? `At most ${fmt(refundable.left)}` : ' '}
+            slotProps={{ htmlInput: { min: 0, max: refundable.left, step: '0.01' } }} />
+          <TextField fullWidth size="small" label="Reason" multiline minRows={2}
+            value={refundForm?.reason ?? ''}
+            onChange={(e) => setRefundForm((f) => ({ ...f, reason: e.target.value }))}
+            helperText="Saved on the order and sent to the gateway"
+            slotProps={{ htmlInput: { maxLength: 300 } }} />
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={() => setRefundForm(null)} disabled={refund.isPending} sx={{ fontSize: '13px' }}>
+            Cancel
+          </Button>
+          <Button variant="contained" color="error" disabled={!refundFormValid || refund.isPending}
+            onClick={() => refund.mutate(refundForm)} sx={{ fontSize: '13px' }}>
+            {refund.isPending ? 'Refunding…' : `Refund ${fmt(refundAmountValue || 0)}`}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
 
     {/* ── PRINT-ONLY INVOICE ─────────────────────────────────────── */}
