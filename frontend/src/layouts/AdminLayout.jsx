@@ -8,7 +8,7 @@ import CssBaseline from '@mui/material/CssBaseline';
 import {
   Box, Drawer, AppBar, Toolbar, Typography, List, ListItemButton,
   ListItemIcon, ListItemText, IconButton, Divider, Avatar, Menu, MenuItem,
-  InputBase, Tooltip,
+  Tooltip,
 } from '@mui/material';
 import {
   Home as HomeIcon,
@@ -25,7 +25,6 @@ import {
   Menu as MenuIcon,
   Logout as LogoutIcon,
   Storefront as StoreIcon,
-  Search as SearchIcon,
   ChevronLeft as CollapseIcon,
   ChevronRight as ExpandIcon,
   Label as BrandsIcon,
@@ -42,6 +41,7 @@ import {
 import muiTheme from '../lib/muiTheme';
 import useAuthStore from '../store/authStore';
 import { canOpenAdminPage } from '../lib/permissions';
+import AdminSearch from './AdminSearch';
 
 const DRAWER_FULL = 240;
 const DRAWER_MINI = 64;
@@ -400,15 +400,7 @@ export default function AdminLayout() {
               </IconButton>
 
               {/* Search */}
-              <Box sx={{
-                flex: 1, maxWidth: 500, mx: 'auto',
-                display: 'flex', alignItems: 'center', gap: 1,
-                bgcolor: '#f7f8fa', borderRadius: 2, px: 1.5, py: 0.5,
-                border: '1px solid #e5e7eb',
-              }}>
-                <SearchIcon sx={{ fontSize: 18, color: '#6b7280' }} />
-                <InputBase placeholder="Search..." sx={{ flex: 1, fontSize: '0.8125rem' }} />
-              </Box>
+              <AdminSearch user={user} />
 
               <Box sx={{ flex: 1 }} />
 

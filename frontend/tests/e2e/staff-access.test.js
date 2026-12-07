@@ -55,6 +55,10 @@ test.describe('Staff access', () => {
       await expect(drawer.getByRole('link', { name: hidden, exact: true })).toHaveCount(0);
     }
 
+    // The top-bar search only offers lists they can open
+    await expect(page.getByRole('combobox', { name: 'Search the admin panel' }))
+      .toHaveAttribute('placeholder', 'Search products…');
+
     // Typing a forbidden URL shows a clear message instead of a broken page
     await page.goto('/admin/settings');
     await expect(page.getByText("You don't have access to this page")).toBeVisible();

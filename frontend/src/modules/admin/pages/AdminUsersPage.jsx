@@ -12,6 +12,7 @@ import {
 } from '@mui/icons-material';
 import toast from 'react-hot-toast';
 import * as adminApi from '../../../api/adminApi';
+import useListSearch from '../../../hooks/useListSearch';
 import dayjs from 'dayjs';
 
 const ROLE_COLORS = {
@@ -35,8 +36,7 @@ const PERMISSION_OPTIONS = [
 export default function AdminUsersPage() {
   const qc = useQueryClient();
   const [tab, setTab] = useState(0); // 0=customers, 1=staff
-  const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 10 });
-  const [search, setSearch] = useState('');
+  const { search, setSearch, debouncedSearch, paginationModel, setPaginationModel } = useListSearch(10);
   const [staffDialog, setStaffDialog] = useState(false);
   const [newStaff, setNewStaff] = useState({
     firstName: '', lastName: '', email: '', password: '',
@@ -46,9 +46,9 @@ export default function AdminUsersPage() {
   const queryKey = tab === 0 ? 'customers' : 'staff';
 
   const { data, isLoading } = useQuery({
-    queryKey: ['admin', queryKey, paginationModel, search],
+    queryKey: ['admin', queryKey, paginationModel, debouncedSearch],
     queryFn: () => {
-      const params = { page: paginationModel.page + 1, limit: paginationModel.pageSize, search: search || undefined };
+      const params = { page: paginationModel.page + 1, limit: paginationModel.pageSize, search: debouncedSearch || undefined };
       return (tab === 0 ? adminApi.getCustomersApi(params) : adminApi.getStaffApi(params))
         .then((r) => r.data.data);
     },

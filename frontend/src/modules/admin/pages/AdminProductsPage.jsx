@@ -19,6 +19,7 @@ import {
 import toast from 'react-hot-toast';
 import * as adminApi from '../../../api/adminApi';
 import ConfirmDialog from '../../../components/ConfirmDialog';
+import useListSearch from '../../../hooks/useListSearch';
 
 function StatusBadge({ status }) {
   const styles = {
@@ -45,15 +46,14 @@ function InventoryBadge({ stock, trackInventory }) {
 export default function AdminProductsPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 25 });
-  const [search, setSearch] = useState('');
+  const { search, setSearch, debouncedSearch, paginationModel, setPaginationModel } = useListSearch(25);
   const [statusFilter, setStatusFilter] = useState('all');
   const [confirmDelete, setConfirmDelete] = useState(null);
 
   const queryParams = {
     page: paginationModel.page + 1,
     limit: paginationModel.pageSize,
-    search: search || undefined,
+    search: debouncedSearch || undefined,
     status: statusFilter !== 'all' ? statusFilter : undefined,
   };
 
@@ -237,7 +237,7 @@ export default function AdminProductsPage() {
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 2, py: 1.2 }}>
           <TextField
             size="small"
-            placeholder="Search products"
+            placeholder="Search products by name or SKU"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             slotProps={{

@@ -22,7 +22,7 @@ export const findAll = (queryParams = {}, filter = {}) => {
 
   const query = Product.find(mongoFilter).populate(POPULATE_FIELDS);
   return new QueryBuilder(query, rest)
-    .search(['name', 'description', 'shortDescription'])
+    .search(['name', 'description', 'shortDescription', 'sku', 'variants.sku'])
     .filter()
     .priceRange()
     .sort()

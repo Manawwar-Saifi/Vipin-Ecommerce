@@ -12,6 +12,7 @@ import {
   FileDownload as ExportIcon,
 } from '@mui/icons-material';
 import * as adminApi from '../../../api/adminApi';
+import useListSearch from '../../../hooks/useListSearch';
 import dayjs from 'dayjs';
 
 const STATUS_STYLES = {
@@ -54,14 +55,13 @@ function PaymentPill({ status }) {
 
 export default function AdminOrdersPage() {
   const navigate = useNavigate();
-  const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 25 });
-  const [search, setSearch] = useState('');
+  const { search, setSearch, debouncedSearch, paginationModel, setPaginationModel } = useListSearch(25);
   const [statusFilter, setStatusFilter] = useState('all');
 
   const queryParams = {
     page: paginationModel.page + 1,
     limit: paginationModel.pageSize,
-    search: search || undefined,
+    search: debouncedSearch || undefined,
     orderStatus: statusFilter !== 'all' ? statusFilter : undefined,
     sort: '-createdAt',
   };
@@ -168,7 +168,7 @@ export default function AdminOrdersPage() {
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 2, py: 1.2 }}>
           <TextField
             size="small"
-            placeholder="Search orders"
+            placeholder="Order number, customer name, email or phone"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             slotProps={{
